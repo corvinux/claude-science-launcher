@@ -1,0 +1,62 @@
+[package]
+name = "claude-science-launcher"
+version = "0.4.0-alpha.50"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/corvinux/claude-science-launcher"
+description = "Cross-platform single-binary launcher for remote Claude Science over SSH"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = true, features = ["persistence"] }
+anyhow = "1"
+thiserror = "2"
+clap = { version = "4.5", features = ["derive", "env"] }
+dirs = "7"
+getifaddrs = "0.6.2"
+ipnet = "2.12.2"
+rpassword = "7.5"
+russh = { version = "0.63.3", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "io-std", "signal", "time"] }
+toml = "1.1.6"
+url = "2"
+webbrowser = "1.2.4"
+libc = "0.2.189"
+tray-icon = { version = "0.27.0", default-features = false, features = ["ksni"] }
+arboard = { version = "3.6.1", features = ["wayland-data-control"] }
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+serde_json = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+zeroize = "1"
+# 4.17: the last release on zbus 5, which the tray (ksni) already uses; 4.18+ pulls zbus 6.
+notify-rust = "=4.17.0"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+semver = "1"
+sha2 = "0.11"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+niri-ipc = "=26.4.0"
+rfd = { version = "0.18.0", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console", "Win32_System_Threading"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = { version = "0.18.0" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# egui draw functions are long by nature; split by panel/module instead of by line count.
+too_many_lines = "allow"
+# GUI state legitimately carries several independent flags.
+struct_excessive_bools = "allow"
+# f32 layout maths in egui.
+cast_precision_loss = "allow"

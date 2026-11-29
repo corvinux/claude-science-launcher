@@ -1,0 +1,12 @@
+# Headless GUI smoke test: virtual X server + software rendering, built on the Linux CI image.
+ARG BASE=localhost/csl-ci-linux
+FROM ${BASE}
+
+# xvfb: virtual display; mesa: software Vulkan (lavapipe) and GL for wgpu;
+# libxkbcommon-x11-0: loaded at runtime by winit on X11 (missing => panic at startup);
+# x11-utils/xdotool/imagemagick: find the window, drive it, take screenshots.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      xvfb xauth mesa-vulkan-drivers libgl1-mesa-dri libegl1 libvulkan1 \
+      libxkbcommon-x11-0 x11-utils xdotool imagemagick \
+ && rm -rf /var/lib/apt/lists/*

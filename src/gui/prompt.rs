@@ -1,0 +1,131 @@
+//! Dialog for questions the connection worker waits on: the SSH key passphrase and trust in an
+//! unknown host key. Cancelling answers "no"; the worker then fails with a clear error.
+
+use super::GuiApp;
+use super::theme::ACCENT_MUTED;
+use crate::prompt::{Answer, Question};
+use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichText};
+use zeroize::Zeroize;
+
+const WIDTH: f32 = 460.0;
+
+impl GuiApp {
+    pub(super) fn prompt_dialog(&mut self, ctx: &egui::Context) {
+        let Some(question) = self.session.pending_prompt.clone() else {
+            return;
+        };
+        let frame = Frame::popup(&ctx.global_style())
+            .corner_radius(CornerRadius::same(11))
+            .inner_margin(Margin::same(18));
+        let response = egui::Modal::new(egui::Id::unique("worker-prompt"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(WIDTH);
+                match &question {
+                    Question::Passphrase { key } => self.passphrase_form(ui, key),
+                    Question::TrustHost {
+                        host,
+                        key_type,
+                        fingerprint,
+                    } => trust_form(ui, host, key_type, fingerprint),
+                }
+            });
+        let should_close = response.should_close();
+        let answer = response.inner.or_else(|| {
+            should_close.then_some(match question {
+                Question::Passphrase { .. } => Answer::Passphrase { passphrase: None },
+                Question::TrustHost { .. } => Answer::TrustHost { trust: false },
+            })
+        });
+        if let Some(answer) = answer {
+            self.prompt_input.zeroize();
+            self.session.answer(answer);
+        }
+    }
+
+    fn passphrase_form(&mut self, ui: &mut egui::Ui, key: &str) -> Option<Answer> {
+        ui.label(RichText::new("SSH key passphrase").size(16.0).strong());
+        ui.add_space(8.0);
+        ui.label("Your SSH key is protected with a passphrase:");
+        ui.label(RichText::new(key).monospace().small());
+        ui.add_space(10.0);
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut *self.prompt_input)
+                .password(true)
+                .hint_text("Passphrase")
+                .desired_width(f32::INFINITY),
+        );
+        if !field.has_focus() {
+            field.request_focus();
+        }
+        // The dialog is modal, so Enter can only mean "Unlock".
+        let submitted = ui.input(|input| input.key_pressed(Key::Enter));
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Tip: add the key to ssh-agent (ssh-add) and the launcher will not ask again.",
+            )
+            .small()
+            .weak(),
+        );
+        ui.add_space(12.0);
+        let mut answer = None;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("Unlock").strong()).fill(ACCENT_MUTED))
+                    .clicked()
+                    || submitted
+                {
+                    answer = Some(Answer::Passphrase {
+                        passphrase: Some(self.prompt_input.as_str().to_owned()),
+                    });
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(Answer::Passphrase { passphrase: None });
+                }
+            });
+        });
+        answer
+    }
+}
+
+fn trust_form(ui: &mut egui::Ui, host: &str, key_type: &str, fingerprint: &str) -> Option<Answer> {
+    ui.label(RichText::new("Unknown server").size(16.0).strong());
+    ui.add_space(8.0);
+    ui.label(format!(
+        "This is the first connection to {host}. Its identity cannot be confirmed automatically."
+    ));
+    ui.add_space(8.0);
+    ui.label(RichText::new(key_type).small().weak());
+    ui.label(RichText::new(fingerprint).monospace());
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(
+            "Compare this fingerprint with the one your administrator gave you. If they match, \
+             the key is saved to known_hosts and you will not be asked again. If you are not \
+             sure, cancel.",
+        )
+        .small()
+        .weak(),
+    );
+    ui.add_space(12.0);
+    let mut answer = None;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Trust and connect").strong())
+                        .fill(ACCENT_MUTED),
+                )
+                .clicked()
+            {
+                answer = Some(Answer::TrustHost { trust: true });
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(Answer::TrustHost { trust: false });
+            }
+        });
+    });
+    answer
+}

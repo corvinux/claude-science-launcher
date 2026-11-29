@@ -1,0 +1,14 @@
+# Local stand-in for the ubuntu-latest job in .github/workflows/build.yml.
+ARG RUST_IMAGE=docker.io/library/rust:1.100-bookworm
+FROM ${RUST_IMAGE}
+
+# Same GUI build dependencies as CI (eframe/winit + rfd's GTK3 backend).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev \
+      libssl-dev libgtk-3-dev pkg-config \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add clippy rustfmt
+
+WORKDIR /src

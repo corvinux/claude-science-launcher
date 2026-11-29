@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Claude Science Launcher
+Comment=Secure launcher for remote Claude Science instances
+Exec=claude-science-launcher
+Icon=claude-science-launcher
+Terminal=false
+Categories=Science;Development;Network;
+StartupNotify=true

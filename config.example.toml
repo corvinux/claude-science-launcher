@@ -1,0 +1,63 @@
+# Claude Science Launcher configuration example.
+# Copy to ~/.config/claude-science-launcher/config.toml (Linux/macOS: the launcher's first-run
+# setup can also write a simple one for you). All addresses below are documentation examples.
+
+# Top-level keys must come before the first [table] header, or TOML assigns them to that table.
+default_target = "lab/alice"
+
+[browser]
+# "managed": a dedicated browser window and profile owned by the launcher (closed on disconnect).
+# "default": a tab in the user's normal browser. Settings can override this per user.
+mode = "managed"
+# Optional. Set a specific executable when discovery should be deterministic.
+# executable = "firefox-devedition"
+
+# The server that runs Claude Science.
+[[servers]]
+name = "lab"
+host = "203.0.113.10"
+ssh_port = 22
+
+# A jump server (bastion) for when the lab server is not directly reachable.
+[[servers]]
+name = "gateway"
+host = "198.51.100.10"
+ssh_port = 22
+user = "jump"
+# identity_file = "~/.ssh/id_ed25519"   # defaults to ~/.ssh/id_ed25519, id_ecdsa, id_rsa
+
+[[routes]]
+name = "direct"
+type = "direct"
+
+[[routes]]
+name = "gateway"
+type = "jump"
+jump_server = "gateway"
+
+# Direct when one of this computer's addresses is inside direct_cidrs (e.g. on the institute
+# network or VPN), otherwise through the fallback route.
+[[routes]]
+name = "alice-auto"
+type = "auto"
+direct_cidrs = [
+    "203.0.113.0/24",
+    "192.0.2.0/24",
+]
+fallback = "gateway"
+
+[[targets]]
+name = "lab/alice"
+server = "lab"
+user = "alice"
+route = "alice-auto"
+# Claude Science's ports on the server; the same ports are used locally (0 = same as remote).
+remote_app_port = 8100
+remote_sandbox_port = 8101
+local_app_port = 0
+local_sandbox_port = 0
+# Paths on the server; a leading ~/ is the remote user's home.
+data_dir = "~/.claude-science"
+claude_science = "~/.local/bin/claude-science"
+# identity_file = "~/.ssh/id_ed25519"
+# known_hosts = "~/.ssh/known_hosts"

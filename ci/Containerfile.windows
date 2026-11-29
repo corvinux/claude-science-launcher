@@ -1,0 +1,19 @@
+# Cross-compiles for Windows with MinGW (x86_64-pc-windows-gnu).
+# This type-checks, lints and builds all cfg(windows) code before pushing; GitHub CI still builds
+# the shipped binary with MSVC (x86_64-pc-windows-msvc), so linker/runtime differences remain.
+ARG RUST_IMAGE=docker.io/library/rust:1.100-bookworm
+FROM ${RUST_IMAGE}
+
+# nsis: builds the per-user installer (packaging/windows/installer.nsi).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 nsis \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add x86_64-pc-windows-gnu \
+ && rustup component add clippy
+
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+    CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
+    AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar
+
+WORKDIR /src

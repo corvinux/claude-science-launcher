@@ -1,0 +1,179 @@
+# Claude Science Launcher
+
+Cross-platform Rust launcher for remote Claude Science instances over SSH.
+
+## 0.4.0-alpha.1
+
+This release adds the first native desktop GUI while retaining the CLI transport layer.
+
+Supported platforms:
+- Linux (including Wayland desktops such as Niri)
+- macOS
+- Windows 11+
+
+The GUI is built with `eframe`/`egui` 0.37.0. eframe provides native builds for Linux, macOS and Windows and defaults to the wgpu renderer; its default native feature set includes Wayland and X11 support. The launcher also assigns a stable Wayland application ID (`io.github.corvinux.claude-science-launcher`) for compositor grouping and desktop integration.
+
+### 0.4.0-alpha.9 additions
+
+This iteration adds an owned managed-browser lifecycle and state-aware system-tray controls. Managed mode is the default; the normal system browser remains available as an explicit configuration option.
+
+### User experience
+
+Start the binary with no arguments:
+
+```bash
+./claude-science-launcher
+```
+
+The GUI opens using the default target from `config.toml`. Use the sun/moon control or Settings to switch between light and dark themes.
+
+The GUI launches the same executable as a small headless worker for the SSH tunnel (`url` subcommand), so the distribution remains a single binary and the tested transport code is reused. Native eframe window persistence is enabled for the launcher viewport.
+
+### Browser lifecycle
+
+Managed browser mode is the default. The launcher creates a dedicated per-target browser profile for each active connection in the platform local-data directory and owns the browser process tree. Closing the managed browser does not disconnect the SSH tunnel; `Open Claude Science` can reopen the app in the same profile without reusing the one-time login URL. `Disconnect` closes the managed browser and destroys the active session profile together with the SSH tunnel. After Claude Science opens successfully, the launcher automatically moves itself to the system tray; `Show Launcher` restores it.
+
+Use this configuration when the normal system browser should remain completely outside the launcher's lifecycle:
+
+```toml
+[browser]
+mode = "default"
+```
+
+In `default` mode the launcher delegates to `webbrowser` and deliberately does not close the user's browser. For a managed browser executable that is not on `PATH`, set `CLAUDE_SCIENCE_LAUNCHER_BROWSER` to its executable path.
+
+### Claude Science port rule
+
+Claude Science currently expects the local app and sandbox ports to match the remote daemon ports:
+
+```text
+8100 -> 8100   app
+8101 -> 8101   sandbox
+```
+
+Do not use ephemeral local ports for Claude Science.
+
+### Build on Debian 12
+
+The native eframe stack has Linux development dependencies. Current eframe documentation lists:
+
+```bash
+sudo apt-get install \
+  libxcb-render0-dev \
+  libxcb-shape0-dev \
+  libxcb-xfixes0-dev \
+  libxkbcommon-dev \
+  libssl-dev \
+  libgtk-3-dev
+```
+
+Then:
+
+```bash
+cargo fmt
+cargo check
+cargo test
+cargo build --release
+```
+
+### NixOS
+
+The repository is a flake (`x86_64-linux`, `aarch64-linux`, `aarch64-darwin`). It builds the launcher and wraps it
+with the libraries winit/wgpu load at runtime (Wayland, xkbcommon, Vulkan, GL, X11) and with the
+GTK environment for the export dialog.
+
+```bash
+nix run github:corvinux/claude-science-launcher             # GUI, without cloning
+git clone https://github.com/corvinux/claude-science-launcher
+cd claude-science-launcher
+nix run .                 # GUI
+nix run . -- list         # CLI
+nix develop               # cargo, clippy, rust-analyzer and the runtime libraries
+```
+
+To install it system-wide, add the flake as an input and put
+`inputs.claude-science-launcher.packages.${pkgs.system}.default` in `environment.systemPackages`.
+GPU rendering uses the system drivers from `hardware.graphics.enable = true` (on by default with
+any desktop). On Niri the tray icon needs a StatusNotifier host, e.g. the Waybar `tray` module.
+
+### Windows console behaviour
+
+The Windows binary is a GUI-subsystem program: double-clicking it opens only the launcher window.
+CLI commands (`list`, `diagnose`, `run`, `url`, …) attach to the console of the terminal they are
+started from and print there. Because Windows shells do not wait for GUI-subsystem programs,
+`cmd.exe` shows its prompt again immediately and the output follows it; to wait for completion
+and get the exit code, use `start /wait claude-science-launcher.exe list` in `cmd.exe` or
+`claude-science-launcher.exe list | Out-Default` in PowerShell.
+
+### Local CI with podman
+
+`ci/local-ci.sh` runs the CI checks in rootless podman containers without touching the host's
+`target/`:
+
+```bash
+ci/local-ci.sh            # Linux (fmt, clippy, test, release) + Windows cross build
+ci/local-ci.sh windows    # only x86_64-pc-windows-gnu: clippy, test build, release build
+ci/local-ci.sh gui        # GUI smoke test on Xvfb: screenshots of Overview and Logs
+```
+
+The Windows job uses MinGW (`x86_64-pc-windows-gnu`); GitHub CI ships the MSVC build, and tests
+are compiled but not run. macOS can only be checked in GitHub CI. The Windows binary is copied to
+`target/local-ci/claude-science-launcher.exe`.
+
+### CLI remains available
+
+```bash
+./claude-science-launcher list
+./claude-science-launcher diagnose --target lab/alice
+./claude-science-launcher run --target lab/alice
+./claude-science-launcher url --target lab/alice
+```
+
+### SSH keys and first connection
+
+- **ssh-agent first.** If the running ssh-agent holds the configured key (`SSH_AUTH_SOCK` on
+  macOS/Linux, the OpenSSH agent pipe or Pageant on Windows), the launcher uses it and never asks
+  for a passphrase.
+- **Passphrase.** Otherwise an encrypted key asks for its passphrase in a dialog (GUI) or on the
+  terminal (CLI), before connecting; three wrong attempts end the attempt.
+- **Unknown server.** On the first connection to a server the launcher shows its key type and
+  fingerprint and asks whether to trust it; only then is the key added to `known_hosts` (which is
+  created if missing). A *changed* host key is always refused as a possible man-in-the-middle.
+
+### Plan usage
+
+While connected, the Overview shows a **Plan usage** card: the 5-hour and weekly limits with
+reset times, and the usage-credit state, refreshed every 5 minutes (**↻ Refresh** reads it now).
+From the command line:
+
+```bash
+./claude-science-launcher usage --target lab/alice          # summary
+./claude-science-launcher usage --target lab/alice --json   # JSON
+```
+
+> **Undocumented interface.** Claude Science has no supported API for usage yet. The launcher
+> uses the endpoints of its web UI: a separate one-time nonce from `claude-science url` is
+> exchanged at `POST /api/auth/nonce` for a session cookie (kept in memory only), which reads
+> `GET /api/usage`. A Claude Science update may change this; the card then disappears and the
+> log says "Plan usage unavailable". The tunnel itself is not affected. See
+> [docs/anthropic-usage-request.md](docs/anthropic-usage-request.md) for the request to Anthropic.
+
+The top-bar **Usage** button opens the same data on claude.ai in the default browser.
+
+### Targets
+
+A configuration can hold any number of servers, routes and targets; the GUI connects to the
+selected one (`default_target` initially). See `config.example.toml`.
+
+## Desktop window behavior
+
+The launcher starts with a compact 1180×760 window and enforces a 960×640 minimum. Native eframe window persistence is enabled, so the window size and position are restored across restarts when supported by the platform. On Wayland/Niri, the compositor remains responsible for window placement.
+
+## Managed browser selection
+
+Managed mode uses an isolated per-target browser profile. A specific executable can be configured with `browser.executable`; otherwise the launcher first honors `CLAUDE_SCIENCE_LAUNCHER_BROWSER` and on Linux prefers the XDG default browser family before falling back to other supported browsers. Firefox Developer Edition executable variants are recognized.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT),
+at your option.

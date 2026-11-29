@@ -1,0 +1,37 @@
+# Distribution
+
+Releases are built by `.github/workflows/release.yml` when a version tag is pushed:
+
+```bash
+jj tag set v0.4.0 -r main
+jj git push --tag v0.4.0
+```
+
+| Platform | Package | Signed? | First start |
+|---|---|---|---|
+| Linux | `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) | – | – |
+| NixOS / Nix | `nix run github:<owner>/claude-science-launcher` or a flake input | – | – |
+| macOS (Apple silicon) | `…-macos-universal.dmg` | ad-hoc only | Gatekeeper blocks it (see below) |
+| macOS with Nix | flake (`aarch64-darwin`) | – | no quarantine, starts normally |
+| Windows | `…-windows-x86_64-setup.exe` (per user, no admin) | no | SmartScreen warns (see below) |
+
+## Without an Apple Developer ID (macOS)
+
+A downloaded, unnotarized app is quarantined. Users open it once with **right-click → Open →
+Open** (on macOS 15 and later: try to open it, then **System Settings → Privacy & Security →
+Open Anyway**), or remove the flag in Terminal:
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/Claude Science Launcher.app"
+```
+
+Ways around it: install with Nix (no quarantine), or join the Apple Developer Program
+(99 USD/year, also open to organisations) and add `codesign` with the Developer ID plus
+`notarytool` to `packaging/macos/build-app.sh`.
+
+## Without a code-signing certificate (Windows)
+
+SmartScreen shows "Windows protected your PC": **More info → Run anyway**. The warning fades as
+a signed file gains reputation, but unsigned files never do. Options: an OV/EV certificate from a
+CA, Azure Trusted Signing (monthly fee, identity validation), or SignPath Foundation (free for
+open-source projects with a public repository).

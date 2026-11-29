@@ -1,0 +1,89 @@
+name: release
+
+# Builds the downloadable packages and publishes a GitHub Release when a version tag is pushed:
+#   jj tag set v0.4.0 -r main && jj git push --tag v0.4.0
+# Packages are not code-signed yet (see docs/distribution.md).
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev
+      - run: cargo build --locked --release
+      - name: Package
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          dir="claude-science-launcher-$version-linux-x86_64"
+          mkdir -p "dist/$dir"
+          cp target/release/claude-science-launcher packaging/linux/claude-science-launcher.desktop \
+             resources/claude-science-launcher.svg README.md "dist/$dir/"
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@v5
+        with: { name: linux, path: "dist/*.tar.gz" }
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --locked --release
+      - name: Installer (NSIS)
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          command -v makensis >/dev/null || choco install nsis -y --no-progress
+          makensis="$(command -v makensis || echo '/c/Program Files (x86)/NSIS/makensis.exe')"
+          mkdir -p dist
+          cp target/release/claude-science-launcher.exe "dist/claude-science-launcher-$version-windows-x86_64.exe"
+          # makensis is a native Windows program: give it absolute Windows paths.
+          exe="$(cygpath -w "$PWD/target/release/claude-science-launcher.exe")"
+          out="$(cygpath -w "$PWD/dist/claude-science-launcher-$version-windows-x86_64-setup.exe")"
+          cd packaging/windows
+          "$makensis" -V2 "-DVERSION=$version" "-DEXE=$exe" "-DOUT=$out" installer.nsi
+      - uses: actions/upload-artifact@v5
+        with: { name: windows, path: "dist/*.exe" }
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - run: |
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          lipo -create -output claude-science-launcher \
+            target/aarch64-apple-darwin/release/claude-science-launcher \
+            target/x86_64-apple-darwin/release/claude-science-launcher
+      - run: packaging/macos/build-app.sh "${GITHUB_REF_NAME#v}" claude-science-launcher dist
+      - uses: actions/upload-artifact@v5
+        with: { name: macos, path: "dist/*.dmg" }
+
+  publish:
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { path: dist, merge-multiple: true }
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS
+      - name: GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease="--prerelease"
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
+            --title "Claude Science Launcher ${GITHUB_REF_NAME#v}" --generate-notes $prerelease
