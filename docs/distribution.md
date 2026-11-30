@@ -15,6 +15,12 @@ jj git push --tag v0.4.0
 | macOS with Nix | flake (`aarch64-darwin`) | – | no quarantine, starts normally |
 | Windows | `…-windows-x86_64-setup.exe` (per user, no admin) | no | SmartScreen warns (see below) |
 
+## An organisation's configuration (Windows)
+
+`makensis … -DCONFIG=path/to/config.toml installer.nsi` bundles a configuration with the
+installer. It becomes the user's `%APPDATA%\claude-science-launcher\config.toml` only if they have
+none yet, so later updates (which use the public installer) keep it.
+
 ## Without an Apple Developer ID (macOS)
 
 A downloaded, unnotarized app is quarantined. Users open it once with **right-click → Open →

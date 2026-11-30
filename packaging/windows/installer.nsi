@@ -3,11 +3,16 @@
 ; Build (see ci/local-ci.sh windows, or .github/workflows/release.yml):
 ;   makensis -DVERSION=0.4.0 -DEXE=path\to\claude-science-launcher.exe -DOUT=setup.exe installer.nsi
 ;
+; An organisation can bundle a ready configuration with -DCONFIG=path\to\config.toml: it is
+; installed as the user's %APPDATA%\claude-science-launcher\config.toml unless one exists already
+; (updates and reinstalls never overwrite the user's file).
+;
 ; The installer is not code-signed yet, so Windows SmartScreen warns on first run
 ; ("More info" -> "Run anyway"). See docs/distribution.md.
 
 Unicode true
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
   !error "pass -DVERSION=<version>"
@@ -60,6 +65,14 @@ Section "Install"
   File "/oname=${EXE_NAME}" "${EXE}"
   File "claude-science-launcher.ico"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+!ifdef CONFIG
+  ${IfNot} ${FileExists} "$APPDATA\claude-science-launcher\config.toml"
+    SetOutPath "$APPDATA\claude-science-launcher"
+    File "/oname=config.toml" "${CONFIG}"
+    SetOutPath "$INSTDIR"
+  ${EndIf}
+!endif
 
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE_NAME}" "gui" "$INSTDIR\claude-science-launcher.ico"
 
