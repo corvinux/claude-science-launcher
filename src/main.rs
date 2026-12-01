@@ -11,6 +11,7 @@ mod instance;
 mod niri;
 mod prompt;
 mod routing;
+mod setup;
 mod ssh;
 mod tray;
 mod update;
@@ -69,6 +70,28 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// First-run setup on a server (run by the GUI's setup form): verify the host, sign in,
+    /// optionally install a launcher key, and find Claude Science. Prints a `CSL-SETUP` line.
+    #[command(hide = true)]
+    Setup {
+        #[arg(long)]
+        host: String,
+        #[arg(long, default_value_t = 22)]
+        ssh_port: u16,
+        #[arg(long)]
+        user: String,
+        #[arg(long, value_enum, default_value_t)]
+        sign_in: setup::SignIn,
+        /// SSH key for `--sign-in key` (default: the usual `~/.ssh/id_*`).
+        #[arg(long)]
+        identity_file: Option<PathBuf>,
+        /// Candidate path of the `claude-science` program on the server (repeatable).
+        #[arg(long)]
+        claude_science: Vec<String>,
+        /// Candidate Claude Science data directory on the server (repeatable).
+        #[arg(long)]
+        data_dir: Vec<String>,
+    },
 }
 
 #[tokio::main]
@@ -88,9 +111,37 @@ async fn run_cli(cli: Cli) -> Result<()> {
     let config_path = resolve_config_path(cli.config)?;
     let command = cli.command.unwrap_or(Command::Gui);
 
-    if matches!(command, Command::Gui) {
-        gui::run(config_path)?;
-        return Ok(());
+    match command {
+        Command::Gui => return gui::run(config_path),
+        // Runs before there is a configuration.
+        Command::Setup {
+            host,
+            ssh_port,
+            user,
+            sign_in,
+            identity_file,
+            claude_science,
+            data_dir,
+        } => {
+            let request = setup::SetupRequest {
+                host,
+                ssh_port,
+                user,
+                sign_in,
+                identity_file,
+                claude_science,
+                data_dir,
+            };
+            let prompter = match worker_stdin() {
+                Some((_control, answers)) => {
+                    prompt::Prompter::Worker(Arc::new(tokio::sync::Mutex::new(answers)))
+                }
+                None => prompt::Prompter::Terminal,
+            };
+            let report = setup::run(&request, &prompter).await?;
+            return setup::print_report(&report);
+        }
+        _ => {}
     }
 
     let config = Config::load(&config_path).with_context(|| {
@@ -101,7 +152,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
     })?;
 
     match command {
-        Command::Gui => unreachable!("GUI handled above"),
+        Command::Gui | Command::Setup { .. } => unreachable!("handled above"),
         Command::Run => run(&config, cli.target.as_deref(), true).await?,
         Command::Url => run(&config, cli.target.as_deref(), false).await?,
         Command::List => list_targets(&config),
@@ -208,9 +259,14 @@ async fn connect(
         format_resolved_route(&resolved_route)
     );
 
-    let target_identity_path = resolve_identity_file(target.identity_file.as_deref())?;
     let target_known_hosts = resolve_known_hosts(target.known_hosts.as_deref())?;
-    let target_identity = ssh::prepare_identity(&target_identity_path, prompter).await?;
+    let target_identity = match target.auth {
+        config::Auth::Key => {
+            let path = resolve_identity_file(target.identity_file.as_deref())?;
+            ssh::prepare_identity(&path, prompter).await?
+        }
+        config::Auth::Password => ssh::Identity::Password,
+    };
 
     let target_endpoint = ssh::SshEndpoint {
         host: &server.host,
@@ -611,7 +667,7 @@ async fn next_control_command(
 
 /// Quotes a value for the remote POSIX shell. A leading `~/` stays outside the quotes as
 /// `"$HOME"/` so that paths such as `~/.claude-science` mean the remote user's home.
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     let quote = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
     match value.strip_prefix("~/") {
         Some(rest) => format!("\"$HOME\"/{}", quote(rest)),

@@ -9,6 +9,7 @@ use super::logs::redact_sensitive_log;
 use super::worker::{WorkerCommand, WorkerEvent, browser_origin};
 use crate::error::{ErrorKind, ErrorNotice};
 use crate::prompt::{Answer, Question};
+use crate::setup::SetupReport;
 use crate::usage::Usage;
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
@@ -32,6 +33,8 @@ pub(super) enum Effect {
     OpenBrowser { login_url: String },
     /// Close a managed browser; `context` completes the "Browser close warning …" log line.
     CloseManagedBrowser { context: &'static str },
+    /// The setup worker finished: write the configuration from its report and connect.
+    SetupFinished(SetupReport),
 }
 
 /// Delay before reconnect attempt `n` (1-based): quick at first, then at most once a minute.
@@ -84,9 +87,16 @@ pub(super) struct Session {
     pub(super) pending_prompt: Option<Question>,
     /// Set while the launcher reconnects on its own after the connection was lost.
     pub(super) reconnect: Option<Reconnect>,
-    /// Passphrases given during this connection, by key path, so that reconnecting does not
-    /// ask again. Memory only; forgotten on disconnect or on an error that ends reconnecting.
-    passphrases: HashMap<String, Zeroizing<String>>,
+    /// Passphrases and passwords given during this connection, by [`Question::secret_id`], so
+    /// that reconnecting (or connecting right after setup) does not ask again. Memory only;
+    /// forgotten on disconnect or on an error that ends reconnecting.
+    secrets: HashMap<String, Zeroizing<String>>,
+    /// The setup run just finished: the connection that follows may reuse its secrets once.
+    after_setup: bool,
+    /// The running worker is the first-run setup, not a connection.
+    in_setup: bool,
+    /// The setup worker's result, until it exits.
+    setup_report: Option<SetupReport>,
     /// Highest usage alert already sent per limit kind; reset when usage drops below 80 %.
     usage_alerted: HashMap<String, u8>,
     /// Notifications waiting for the GUI.
@@ -110,7 +120,10 @@ impl Default for Session {
             usage: None,
             pending_prompt: None,
             reconnect: None,
-            passphrases: HashMap::new(),
+            secrets: HashMap::new(),
+            after_setup: false,
+            in_setup: false,
+            setup_report: None,
             usage_alerted: HashMap::new(),
             notices: Vec::new(),
             worker: None,
@@ -155,6 +168,14 @@ impl Session {
         self.log(format!("Target: {target_name}"));
         self.log(format!("Route: {route_text}"));
         self.route_text = route_text;
+    }
+
+    /// Records that the setup worker was started for `account`.
+    pub(super) fn begin_setup(&mut self, worker: WorkerLink, account: &str) {
+        self.begin(worker, account, "Setup".to_owned());
+        self.in_setup = true;
+        self.setup_report = None;
+        "Signing in and checking the server…".clone_into(&mut self.status_detail);
     }
 
     /// Starts the due reconnect attempt: returns `true` if the GUI should launch a worker now.
@@ -234,19 +255,24 @@ impl Session {
         self.usage = None;
         self.pending_prompt = None;
         self.reconnect = None;
-        self.passphrases.clear();
+        // Right after setup the connection being started may still need the setup's password.
+        if !self.after_setup {
+            self.secrets.clear();
+        }
     }
 
     /// Sends the user's answer to the pending question and clears it.
     pub(super) fn answer(&mut self, answer: Answer) {
         if let (
-            Some(Question::Passphrase { key }),
-            Answer::Passphrase {
-                passphrase: Some(given),
+            Some(id),
+            Answer::Secret {
+                secret: Some(given),
             },
-        ) = (self.pending_prompt.take(), &answer)
-        {
-            self.passphrases.insert(key, Zeroizing::new(given.clone()));
+        ) = (
+            self.pending_prompt.take().and_then(|q| q.secret_id()),
+            &answer,
+        ) {
+            self.secrets.insert(id, Zeroizing::new(given.clone()));
         }
         if let Some(worker) = &self.worker {
             let _ = worker.commands.send(WorkerCommand::Answer(answer));
@@ -280,6 +306,7 @@ impl Session {
 
     /// Resets to the idle state after the user disconnected.
     pub(super) fn mark_disconnected(&mut self) {
+        self.after_setup = false;
         self.stop_worker();
         self.state = ConnectionState::Disconnected;
         self.error_notice = None;
@@ -312,6 +339,7 @@ impl Session {
                 None
             }
             WorkerEvent::UrlReady(login_url) => {
+                self.after_setup = false;
                 let reconnected = self.reconnect.take().is_some();
                 self.state = ConnectionState::Connected;
                 "Tunnel active · Claude Science ready".clone_into(&mut self.status_detail);
@@ -326,14 +354,15 @@ impl Session {
                 (!(reconnected && self.browser_opened)).then_some(Effect::OpenBrowser { login_url })
             }
             WorkerEvent::Prompt(question) => {
-                // While reconnecting, answer a passphrase the user already gave this connection.
-                // (A wrong remembered one cannot loop: the worker gives up after three tries.)
-                if self.reconnect.is_some()
-                    && let Question::Passphrase { key } = &question
-                    && let Some(known) = self.passphrases.get(key)
+                // While reconnecting (or right after setup), answer with a secret the user
+                // already gave. (A wrong remembered one cannot loop: the worker gives up after
+                // three tries.)
+                if (self.reconnect.is_some() || self.after_setup)
+                    && let Some(id) = question.secret_id()
+                    && let Some(known) = self.secrets.get(&id)
                 {
-                    let answer = Answer::Passphrase {
-                        passphrase: Some(known.as_str().to_owned()),
+                    let answer = Answer::Secret {
+                        secret: Some(known.as_str().to_owned()),
                     };
                     if let Some(worker) = &self.worker {
                         let _ = worker.commands.send(WorkerCommand::Answer(answer));
@@ -342,9 +371,14 @@ impl Session {
                 }
                 self.log(match &question {
                     Question::Passphrase { .. } => "Waiting for the SSH key passphrase",
+                    Question::Password { .. } => "Waiting for the password",
                     Question::TrustHost { .. } => "Waiting for confirmation of an unknown host key",
                 });
                 self.pending_prompt = Some(question);
+                None
+            }
+            WorkerEvent::SetupReport(report) => {
+                self.setup_report = Some(report);
                 None
             }
             WorkerEvent::Usage(usage) => {
@@ -356,6 +390,25 @@ impl Session {
                     received: Instant::now(),
                 });
                 None
+            }
+            WorkerEvent::Exited(code) if self.in_setup => {
+                self.in_setup = false;
+                match (code, self.setup_report.take()) {
+                    (Some(0), Some(report)) => {
+                        // Keep the secrets: the connection that follows may need the password.
+                        self.worker = None;
+                        self.pending_prompt = None;
+                        self.after_setup = true;
+                        self.state = ConnectionState::Disconnected;
+                        "Setup finished".clone_into(&mut self.status_detail);
+                        self.log("Setup finished");
+                        Some(Effect::SetupFinished(report))
+                    }
+                    (code, _) => {
+                        self.on_worker_exit(code.filter(|code| *code != 0).or(Some(1)));
+                        None
+                    }
+                }
             }
             WorkerEvent::Exited(code) => {
                 if self.should_reconnect(code) {
@@ -435,7 +488,8 @@ impl Session {
     }
 
     fn clear_connection(&mut self) {
-        self.passphrases.clear();
+        self.secrets.clear();
+        self.after_setup = false;
         self.browser_opened = false;
         self.local_url = None;
         self.worker = None;
@@ -569,8 +623,8 @@ mod tests {
         session.apply(WorkerEvent::Prompt(Question::Passphrase {
             key: key.clone(),
         }));
-        session.answer(Answer::Passphrase {
-            passphrase: Some("pw".to_owned()),
+        session.answer(Answer::Secret {
+            secret: Some("pw".to_owned()),
         });
         let _ = command_rx.try_recv();
         session.apply(WorkerEvent::UrlReady(
@@ -593,7 +647,7 @@ mod tests {
         assert!(session.pending_prompt.is_none(), "answered without asking");
         assert!(matches!(
             command_rx.try_recv(),
-            Ok(WorkerCommand::Answer(Answer::Passphrase { passphrase: Some(p) })) if p == "pw"
+            Ok(WorkerCommand::Answer(Answer::Secret { secret: Some(p) })) if p == "pw"
         ));
 
         session.mark_disconnected();
@@ -682,13 +736,11 @@ mod tests {
         };
         session.apply(WorkerEvent::Prompt(question.clone()));
         assert_eq!(session.pending_prompt, Some(question.clone()));
-        session.answer(Answer::Passphrase { passphrase: None });
+        session.answer(Answer::Secret { secret: None });
         assert!(session.pending_prompt.is_none());
         assert!(matches!(
             command_rx.try_recv(),
-            Ok(WorkerCommand::Answer(Answer::Passphrase {
-                passphrase: None
-            }))
+            Ok(WorkerCommand::Answer(Answer::Secret { secret: None }))
         ));
         session.apply(WorkerEvent::Prompt(question));
         session.mark_disconnected();

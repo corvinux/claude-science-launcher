@@ -1,5 +1,6 @@
 //! Questions the SSH layer has to ask the user while connecting: the passphrase of an encrypted
-//! key, and whether to trust a server whose host key is not yet in `known_hosts`.
+//! key, the account password (password sign-in), and whether to trust a server whose host key
+//! is not yet in `known_hosts`.
 //!
 //! In a terminal they are asked on the TTY. In the GUI worker they travel as one JSON line each
 //! way: the worker prints `CSL-PROMPT {question}` on stdout and the GUI answers with
@@ -23,6 +24,8 @@ pub const ANSWER_PREFIX: &str = "CSL-ANSWER ";
 pub enum Question {
     /// The SSH key at `key` is encrypted.
     Passphrase { key: String },
+    /// Password sign-in for `account` (`user@host`); asked only after the host key is verified.
+    Password { account: String },
     /// `host` (a display label: "the jump server" for the jump hop) presented an unknown key.
     TrustHost {
         host: String,
@@ -31,12 +34,24 @@ pub enum Question {
     },
 }
 
+impl Question {
+    /// What a secret answer to this question is remembered by (for reconnecting); `None` for
+    /// questions without a secret.
+    pub fn secret_id(&self) -> Option<String> {
+        match self {
+            Self::Passphrase { key } => Some(format!("key:{key}")),
+            Self::Password { account } => Some(format!("password:{account}")),
+            Self::TrustHost { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Answer {
-    /// `None` means the user cancelled.
-    Passphrase {
-        passphrase: Option<String>,
+    /// A key passphrase or account password; `None` means the user cancelled.
+    Secret {
+        secret: Option<String>,
     },
     TrustHost {
         trust: bool,
@@ -46,9 +61,9 @@ pub enum Answer {
 impl std::fmt::Debug for Answer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Passphrase { passphrase } => f
-                .debug_struct("Passphrase")
-                .field("given", &passphrase.is_some())
+            Self::Secret { secret } => f
+                .debug_struct("Secret")
+                .field("given", &secret.is_some())
                 .finish(),
             Self::TrustHost { trust } => f.debug_struct("TrustHost").field("trust", trust).finish(),
         }
@@ -79,10 +94,27 @@ impl Prompter {
                     .flatten()
                     .map(Zeroizing::new)
             }
-            Self::Worker(answers) => match ask_gui(answers, &question).await? {
-                Answer::Passphrase { passphrase } => passphrase.map(Zeroizing::new),
-                Answer::TrustHost { .. } => None,
-            },
+            Self::Worker(answers) => secret_from(ask_gui(answers, &question).await?),
+        }
+    }
+
+    /// Asks for the password of `account` (`user@host`); `None` if the user cancelled.
+    pub async fn password(&self, account: &str) -> Option<Zeroizing<String>> {
+        match self {
+            Self::Terminal => {
+                let prompt = format!("Password for {account}: ");
+                tokio::task::spawn_blocking(move || rpassword::prompt_password(prompt).ok())
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(Zeroizing::new)
+            }
+            Self::Worker(answers) => {
+                let question = Question::Password {
+                    account: account.to_owned(),
+                };
+                secret_from(ask_gui(answers, &question).await?)
+            }
         }
     }
 
@@ -120,6 +152,13 @@ impl Prompter {
                 )
             }
         }
+    }
+}
+
+fn secret_from(answer: Answer) -> Option<Zeroizing<String>> {
+    match answer {
+        Answer::Secret { secret } => secret.map(Zeroizing::new),
+        Answer::TrustHost { .. } => None,
     }
 }
 
@@ -164,8 +203,8 @@ mod tests {
         let json = serde_json::to_string(&question).unwrap();
         assert_eq!(serde_json::from_str::<Question>(&json).unwrap(), question);
 
-        let answer = Answer::Passphrase {
-            passphrase: Some("se cret".to_owned()),
+        let answer = Answer::Secret {
+            secret: Some("se cret".to_owned()),
         };
         let line = answer_line(&answer).unwrap();
         assert!(line.starts_with(ANSWER_PREFIX));
@@ -175,8 +214,8 @@ mod tests {
 
     #[test]
     fn debug_never_shows_the_passphrase() {
-        let answer = Answer::Passphrase {
-            passphrase: Some("hunter2".to_owned()),
+        let answer = Answer::Secret {
+            secret: Some("hunter2".to_owned()),
         };
         assert!(!format!("{answer:?}").contains("hunter2"));
     }

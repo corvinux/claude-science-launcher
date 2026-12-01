@@ -50,6 +50,11 @@ impl ErrorKind {
                     .downcast_ref::<ConfigError>()
                     .map(ConfigError::kind)
                     .or_else(|| cause.downcast_ref::<SshError>().map(SshError::kind))
+                    .or_else(|| {
+                        cause
+                            .downcast_ref::<crate::setup::SetupError>()
+                            .map(crate::setup::SetupError::kind)
+                    })
                     .or_else(|| cause.downcast_ref::<RoutingError>().map(|_| Self::Route))
                     .or_else(|| {
                         cause

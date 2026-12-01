@@ -167,6 +167,7 @@ impl GuiApp {
             .unwrap_or_default();
         let browser_mode = prefs.browser_mode.unwrap_or(config.browser.mode);
         let browser_executable = config.browser.executable.clone();
+        let (setup, setup_defaults_error) = setup::SetupForm::load(&config_path);
         let mut app = Self {
             config_path,
             config,
@@ -180,7 +181,7 @@ impl GuiApp {
             show_settings: false,
             update: updates::UpdateState::Idle,
             update_rx: None,
-            setup: setup::SetupForm::default(),
+            setup,
             prompt_input: zeroize::Zeroizing::new(String::new()),
             log_view: LogView::Launcher,
             auto_scroll_logs: true,
@@ -192,6 +193,10 @@ impl GuiApp {
             clipboard: None,
             activation,
         };
+        if let Some(error) = setup_defaults_error {
+            app.session
+                .log(format!("Ignoring the setup defaults: {error}"));
+        }
         if let Some(error) = &app.config_error {
             app.session.error_notice = Some(ErrorKind::Config.notice(error));
         }
@@ -407,18 +412,13 @@ impl GuiApp {
         let (commands, cmd_rx) = mpsc::channel();
         let (event_tx, events) = mpsc::channel();
 
-        let target_name = target.name.clone();
-        let config = self.config_path.clone();
-        let local_app_port = local_app_port_for(target);
+        let job = worker::WorkerJob::Connect {
+            config: self.config_path.clone(),
+            target: target.name.clone(),
+            local_app_port: local_app_port_for(target),
+        };
         thread::spawn(move || {
-            worker_process(
-                &exe,
-                &config,
-                &target_name,
-                local_app_port,
-                &event_tx,
-                &cmd_rx,
-            );
+            worker_process(&exe, &job, &event_tx, &cmd_rx);
         });
 
         let route_text = self.route_description(target);
@@ -620,6 +620,7 @@ impl GuiApp {
         for event in self.session.pending_events() {
             match self.session.apply(event) {
                 Some(Effect::OpenBrowser { login_url }) => self.open_login_url(ctx, &login_url),
+                Some(Effect::SetupFinished(report)) => self.finish_setup(report),
                 Some(Effect::CloseManagedBrowser { context }) => {
                     if self.browser.mode() == BrowserMode::Managed
                         && let Err(err) = self.browser.close()

@@ -19,7 +19,11 @@ Every line written here must be **idiomatic Rust** (edition 2024, MSRV `rust-ver
   saw its fingerprint and explicitly agreed (`prompt::Prompter::trust_host`); a *changed* key is
   always refused and never offered for trust.
 - **Prompts happen before connecting** (passphrase in `ssh::prepare_identity`), except host-key
-  trust. The worker's stdin has one reader (`main.rs::worker_stdin`, a plain thread); answers
+  trust and the account password: a password (`Identity::Password`, `config::Auth::Password`,
+  setup `SignIn::Password*`) is asked for only after the host key was verified and must never
+  reach an unverified server. Passwords are never stored on disk; the setup's
+  "password once" creates its own key (`~/.ssh/id_ed25519_claude_science`) and never touches
+  existing `id_*` files. The worker's stdin has one reader (`main.rs::worker_stdin`, a plain thread); answers
   (`CSL-ANSWER`) are never logged, and passphrases live in `Zeroizing` buffers.
 - **Privacy boundary.** The GUI Overview and log view must not show the jump-host name or other
   routing internals; those stay in the CLI `diagnose` output and the config file.
@@ -28,6 +32,10 @@ Every line written here must be **idiomatic Rust** (edition 2024, MSRV `rust-ver
 - **Three platforms.** Linux (Wayland incl. Niri, and X11), macOS, Windows 11. Platform code goes
   behind `#[cfg(target_os = "…")]` in small, clearly separated functions/modules, never as
   scattered `if cfg!(…)` branches in shared logic.
+- **One GUI per user** (`instance.rs`): a second `gui` start signals the running one and exits.
+  Workers (`url`, `setup`) and CLI commands are never gated.
+- **Colours come from the theme palette** (`gui::theme::palette`): never hard-code a fill
+  without its text colour; the contrast test in `theme.rs` must keep passing.
 - The application ID is `crate::APP_ID` (`io.github.corvinux.claude-science-launcher`): Wayland app ID,
   tray ID, autostart entries; `packaging/macos/build-app.sh` repeats it for the bundle.
 
@@ -86,7 +94,7 @@ Every line written here must be **idiomatic Rust** (edition 2024, MSRV `rust-ver
   events return an `Effect` the GUI performs). Keep new state there or in similar plain structs, and draw with `fn …(&mut self, ui)`
   per panel/card.
 - GUI code lives in `src/gui.rs` (app state, `App` impl) and
-  `src/gui/{session,theme,worker,layout,overview,logs,widgets,usage,settings,prompt}.rs`. Add a new panel as its own submodule
+  `src/gui/{session,theme,worker,layout,overview,logs,widgets,usage,settings,prompt,setup,…}.rs`. Add a new panel as its own submodule
   with an `impl GuiApp` block (methods used by the parent are `pub(super)`); do not grow `gui.rs`
   back into a monolith.
 - No business logic (SSH, config parsing, routing) in draw code.

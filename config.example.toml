@@ -61,3 +61,5 @@ data_dir = "~/.claude-science"
 claude_science = "~/.local/bin/claude-science"
 # identity_file = "~/.ssh/id_ed25519"
 # known_hosts = "~/.ssh/known_hosts"
+# Sign in with the account password instead of a key, asked on every connection (memory only):
+# auth = "password"

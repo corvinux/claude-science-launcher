@@ -7,6 +7,10 @@
 ; installed as the user's %APPDATA%\claude-science-launcher\config.toml unless one exists already
 ; (updates and reinstalls never overwrite the user's file).
 ;
+; It can also preset the first-run setup form with -DSETUP_DEFAULTS=path\to\setup-defaults.toml
+; (server address, sign-in method, Claude Science paths with {user}); that file is the
+; organisation's and is replaced on every install. See docs/distribution.md.
+;
 ; The installer is not code-signed yet, so Windows SmartScreen warns on first run
 ; ("More info" -> "Run anyway"). See docs/distribution.md.
 
@@ -72,6 +76,12 @@ Section "Install"
     File "/oname=config.toml" "${CONFIG}"
     SetOutPath "$INSTDIR"
   ${EndIf}
+!endif
+
+!ifdef SETUP_DEFAULTS
+  SetOutPath "$APPDATA\claude-science-launcher"
+  File "/oname=setup-defaults.toml" "${SETUP_DEFAULTS}"
+  SetOutPath "$INSTDIR"
 !endif
 
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE_NAME}" "gui" "$INSTDIR\claude-science-launcher.ico"

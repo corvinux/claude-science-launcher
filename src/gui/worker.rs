@@ -1,7 +1,10 @@
-//! Headless connection worker: spawns `url --target …` and relays its output.
+//! Headless workers: `url --target …` (the connection) and `setup …` (the first-run setup),
+//! spawned from the same executable; this relays their output and the user's answers.
 
 use crate::prompt::{Answer, QUESTION_PREFIX, Question, answer_line};
+use crate::setup::{REPORT_PREFIX, SetupReport, parse_report};
 use crate::usage::{Usage, WORKER_LINE_PREFIX};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
@@ -15,8 +18,10 @@ pub(super) enum WorkerEvent {
     UrlReady(String),
     /// Latest plan usage; `None` when Claude Science could not report it.
     Usage(Option<Usage>),
-    /// The worker waits for the user (key passphrase, unknown host key).
+    /// The worker waits for the user (key passphrase, password, unknown host key).
     Prompt(Question),
+    /// The setup worker's result.
+    SetupReport(SetupReport),
     Exited(Option<i32>),
     Error(String),
 }
@@ -29,20 +34,46 @@ pub(super) enum WorkerCommand {
     Stop,
 }
 
+/// What a worker process does.
+#[derive(Debug)]
+pub(super) enum WorkerJob {
+    /// Keep the tunnel to `target` open (`url`); its login URL is on `local_app_port`.
+    Connect {
+        config: std::path::PathBuf,
+        target: String,
+        local_app_port: u16,
+    },
+    /// Run the first-run setup with these `setup` arguments.
+    Setup(Vec<OsString>),
+}
+
 pub(super) fn worker_process(
     exe: &Path,
-    config: &Path,
-    target: &str,
-    local_app_port: u16,
+    job: &WorkerJob,
     event_tx: &Sender<WorkerEvent>,
     cmd_rx: &Receiver<WorkerCommand>,
 ) {
-    let mut child = match Command::new(exe)
-        .arg("url")
-        .arg("--config")
-        .arg(config)
-        .arg("--target")
-        .arg(target)
+    let mut command = Command::new(exe);
+    let local_app_port = match job {
+        WorkerJob::Connect {
+            config,
+            target,
+            local_app_port,
+        } => {
+            command
+                .arg("url")
+                .arg("--config")
+                .arg(config)
+                .arg("--target")
+                .arg(target);
+            Some(*local_app_port)
+        }
+        WorkerJob::Setup(args) => {
+            command.arg("setup").args(args);
+            None
+        }
+    };
+    let mut child = match command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::piped())
@@ -91,7 +122,18 @@ pub(super) fn worker_process(
                             )));
                         }
                     }
-                } else if looks_like_local_url(&line, local_app_port) {
+                } else if line.starts_with(REPORT_PREFIX) {
+                    match parse_report(&line) {
+                        Some(report) => {
+                            let _ = tx.send(WorkerEvent::SetupReport(report));
+                        }
+                        None => {
+                            let _ = tx.send(WorkerEvent::Log(
+                                "Ignoring malformed setup report".to_owned(),
+                            ));
+                        }
+                    }
+                } else if local_app_port.is_some_and(|port| looks_like_local_url(&line, port)) {
                     let _ = tx.send(WorkerEvent::UrlReady(line));
                 } else if !line.trim().is_empty() {
                     let _ = tx.send(WorkerEvent::Log(line));

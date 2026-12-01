@@ -32,6 +32,8 @@ pub enum SshError {
     },
     #[error("no passphrase was given for SSH identity {}", path.display())]
     PassphraseCancelled { path: PathBuf },
+    #[error("no password was given for {account}")]
+    PasswordCancelled { account: String },
     #[error("failed to decrypt SSH identity {}", path.display())]
     DecryptKey {
         path: PathBuf,
@@ -75,7 +77,7 @@ pub enum SshError {
     HostKeyNotTrusted { host: String },
     #[error("SSH agent authentication failed")]
     AgentAuth(#[source] russh::AgentAuthError),
-    #[error("SSH public-key authentication failed")]
+    #[error("SSH authentication request failed")]
     AuthRequest(#[source] russh::Error),
     #[error("SSH authentication failed for user {user}")]
     AuthRejected { user: String },
@@ -121,9 +123,10 @@ impl SshError {
             {
                 ErrorKind::HostVerification
             }
-            Self::AuthRequest(_) | Self::AuthRejected { .. } | Self::AgentAuth(_) => {
-                ErrorKind::Authentication
-            }
+            Self::AuthRequest(_)
+            | Self::AuthRejected { .. }
+            | Self::AgentAuth(_)
+            | Self::PasswordCancelled { .. } => ErrorKind::Authentication,
             Self::BindLocal { .. } => ErrorKind::LocalPort,
             Self::NonUtf8Output(_) => ErrorKind::Endpoint,
             _ => ErrorKind::Connection,
@@ -242,6 +245,9 @@ pub enum Identity {
     },
     /// The configured key, read (and decrypted) from its file.
     Key(Box<russh::keys::PrivateKey>),
+    /// The account password, asked for once the server's host key has been verified (it must
+    /// never go to an unverified server).
+    Password,
 }
 
 impl std::fmt::Debug for Identity {
@@ -249,11 +255,13 @@ impl std::fmt::Debug for Identity {
         match self {
             Self::Agent { key, .. } => write!(f, "Agent({})", key.fingerprint(HashAlg::default())),
             Self::Key(key) => write!(f, "Key({})", key.fingerprint(HashAlg::default())),
+            Self::Password => f.write_str("Password"),
         }
     }
 }
 
 const PASSPHRASE_ATTEMPTS: u32 = 3;
+const PASSWORD_ATTEMPTS: u32 = 3;
 
 /// Picks the identity for the key file at `path` before connecting, so no prompt can run into
 /// the server's login grace time: the ssh-agent if it holds this key, otherwise the file,
@@ -368,20 +376,41 @@ pub struct SshEndpoint<'a> {
 }
 
 impl SshEndpoint<'_> {
-    /// Splits the endpoint into its host-key verifier and the identity used to authenticate.
+    /// Splits the endpoint into its host-key verifier and how to sign in.
     /// `label` overrides how the hop is named in logs (used to keep the jump host private).
-    fn into_handler(self, label: Option<&str>) -> (LauncherHandler, Identity, HostKeyRefusal) {
+    fn into_handler(self, label: Option<&str>) -> (LauncherHandler, Login, HostKeyRefusal) {
         let refusal = HostKeyRefusal::default();
+        let account = match (label, self.port) {
+            (Some(label), _) => format!("{} on {label}", self.user),
+            (None, 22) => format!("{}@{}", self.user, self.host),
+            (None, port) => format!("{}@{}:{port}", self.user, self.host),
+        };
+        let label = label.map_or_else(|| format!("{}:{}", self.host, self.port), str::to_owned);
+        let login = Login {
+            user: self.user.to_owned(),
+            account,
+            identity: self.identity,
+            prompter: self.prompter.clone(),
+        };
         let handler = LauncherHandler {
             known_hosts: self.known_hosts,
             host: self.host.to_owned(),
             port: self.port,
-            label: label.map_or_else(|| format!("{}:{}", self.host, self.port), str::to_owned),
+            label,
             prompter: self.prompter,
             refusal: Arc::clone(&refusal.0),
         };
-        (handler, self.identity, refusal)
+        (handler, login, refusal)
     }
+}
+
+/// Who signs in to a hop, and how.
+struct Login {
+    user: String,
+    /// `user@host` as shown in a password prompt (the jump hop is not named).
+    account: String,
+    identity: Identity,
+    prompter: Prompter,
 }
 
 /// Read side of [`LauncherHandler::refusal`].
@@ -401,15 +430,25 @@ impl HostKeyRefusal {
 
 async fn authenticate(
     mut session: client::Handle<LauncherHandler>,
-    user: &str,
-    identity: Identity,
+    login: Login,
 ) -> Result<Arc<client::Handle<LauncherHandler>>> {
+    let Login {
+        user,
+        account,
+        identity,
+        prompter,
+    } = login;
+    let user = user.as_str();
     let rsa_hash = session
         .best_supported_rsa_hash()
         .await
         .map_err(SshError::AuthRequest)?
         .flatten();
     let auth = match identity {
+        Identity::Password => {
+            password_login(&mut session, user, &account, &prompter).await?;
+            return Ok(Arc::new(session));
+        }
         Identity::Key(key) => session
             .authenticate_publickey(
                 user.to_owned(),
@@ -432,10 +471,41 @@ async fn authenticate(
     Ok(Arc::new(session))
 }
 
+/// Password sign-in with up to three attempts on the same connection.
+async fn password_login(
+    session: &mut client::Handle<LauncherHandler>,
+    user: &str,
+    account: &str,
+    prompter: &Prompter,
+) -> Result<()> {
+    for attempt in 1..=PASSWORD_ATTEMPTS {
+        let password =
+            prompter
+                .password(account)
+                .await
+                .ok_or_else(|| SshError::PasswordCancelled {
+                    account: account.to_owned(),
+                })?;
+        let auth = session
+            .authenticate_password(user, password.as_str())
+            .await
+            .map_err(SshError::AuthRequest)?;
+        if auth.success() {
+            return Ok(());
+        }
+        if attempt < PASSWORD_ATTEMPTS {
+            eprintln!("Wrong password for {account}, try again");
+        }
+    }
+    Err(SshError::AuthRejected {
+        user: user.to_owned(),
+    })
+}
+
 pub async fn connect_direct(endpoint: SshEndpoint<'_>) -> Result<Connection> {
     let (host, port, user) = (endpoint.host, endpoint.port, endpoint.user);
     eprintln!("Connecting directly to {user}@{host}:{port} ...");
-    let (handler, identity, refusal) = endpoint.into_handler(None);
+    let (handler, login, refusal) = endpoint.into_handler(None);
     let session = client::connect(client_config(), (host, port), handler)
         .await
         .map_err(|source| {
@@ -445,7 +515,7 @@ pub async fn connect_direct(endpoint: SshEndpoint<'_>) -> Result<Connection> {
                 source,
             })
         })?;
-    let session = authenticate(session, user, identity).await?;
+    let session = authenticate(session, login).await?;
     Ok(Connection {
         session,
         _jump_session: None,
@@ -462,11 +532,11 @@ pub async fn connect_via_jump(
         "Connecting to {target_user}@{target_host}:{target_port} via {jump_user}@{jump_host}:{jump_port} ..."
     );
 
-    let (jump_handler, jump_identity, jump_refusal) = jump.into_handler(Some("the jump server"));
+    let (jump_handler, jump_login, jump_refusal) = jump.into_handler(Some("the jump server"));
     let jump = client::connect(client_config(), (jump_host, jump_port), jump_handler)
         .await
         .map_err(|source| jump_refusal.or(SshError::ConnectJump(source)))?;
-    let jump = authenticate(jump, jump_user, jump_identity).await?;
+    let jump = authenticate(jump, jump_login).await?;
 
     let channel = jump
         .channel_open_direct_tcpip(target_host, u32::from(target_port), "127.0.0.1", 0)
@@ -478,7 +548,7 @@ pub async fn connect_via_jump(
         })?;
     let stream = channel.into_stream();
 
-    let (target_handler, target_identity, target_refusal) = target.into_handler(None);
+    let (target_handler, target_login, target_refusal) = target.into_handler(None);
     let target = client::connect_stream(client_config(), stream, target_handler)
         .await
         .map_err(|source| {
@@ -488,7 +558,7 @@ pub async fn connect_via_jump(
                 source,
             })
         })?;
-    let target = authenticate(target, target_user, target_identity).await?;
+    let target = authenticate(target, target_login).await?;
 
     Ok(Connection {
         session: target,
@@ -613,7 +683,8 @@ async fn capture_channel(
             ChannelMsg::ExitStatus { exit_status: code } => {
                 exit_status = Some(code);
             }
-            ChannelMsg::Eof | ChannelMsg::Close => break,
+            // The exit status usually follows EOF; only Close ends the channel.
+            ChannelMsg::Close => break,
             _ => {}
         }
     }

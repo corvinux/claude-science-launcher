@@ -25,7 +25,7 @@ Start the binary with no arguments:
 ./claude-science-launcher
 ```
 
-The GUI opens using the default target from `config.toml`. Use the sun/moon control or Settings to switch between light and dark themes.
+The GUI opens using the default target from `config.toml`, or the first-run setup without one.
 
 The GUI launches the same executable as a small headless worker for the SSH tunnel (`url` subcommand), so the distribution remains a single binary and the tested transport code is reused. Native eframe window persistence is enabled for the launcher viewport.
 
@@ -128,6 +128,32 @@ are compiled but not run. macOS can only be checked in GitHub CI. The Windows bi
 ./claude-science-launcher run --target lab/alice
 ./claude-science-launcher url --target lab/alice
 ```
+
+### First-run setup
+
+Without a configuration the launcher shows a setup form: server, user, and how to sign in:
+
+- **Password, once** (recommended for new users): the launcher signs in with the password,
+  creates its own key `~/.ssh/id_ed25519_claude_science` (an existing key is never touched),
+  adds it to `~/.ssh/authorized_keys` on the server, checks that it works, and uses only the key
+  from then on. The password is never stored.
+- **My SSH key**: a key the server already accepts.
+- **Password, every time** (`auth = "password"` in `config.toml`): asked on each connection and
+  kept in memory only while connected, for reconnecting.
+
+The setup also finds `claude-science` and its data folder on the server and takes the port from
+`claude-science status`. An organisation can preset the form with `setup-defaults.toml` next to
+`config.toml` (see [docs/distribution.md](docs/distribution.md)).
+
+### One window
+
+Starting the launcher again while it runs (or hides in the tray) shows the running window
+instead of a second launcher fighting over the same ports.
+
+### Themes
+
+**Settings › Appearance**: System (follows the OS), Dark, Light, Ocean, Sand and High contrast;
+the sun/moon button switches between light and dark.
 
 ### SSH keys and first connection
 

@@ -21,6 +21,25 @@ jj git push --tag v0.4.0
 installer. It becomes the user's `%APPDATA%\claude-science-launcher\config.toml` only if they have
 none yet, so later updates (which use the public installer) keep it.
 
+For new users, `-DSETUP_DEFAULTS=path/to/setup-defaults.toml` presets the first-run setup form
+instead (it is installed next to `config.toml` and replaced on every install). Every key is
+optional; `{user}` in a path is the user name typed in the form:
+
+```toml
+host = "server.example.org"
+ssh_port = 22
+# "password-then-key" (password once; the launcher installs its own key), "key" or "password"
+sign_in = "password-then-key"
+claude_science = "/srv/users/{user}/.local/bin/claude-science"
+data_dir = "/srv/users/{user}/.claude-science"
+remote_app_port = 8100
+remote_sandbox_port = 8101
+```
+
+The setup still checks these paths on the server (falling back to `~/.local/bin/claude-science`
+and `~/.claude-science`) and takes the port from `claude-science status` when Claude Science is
+running, so per-user ports need no preset.
+
 ## Without an Apple Developer ID (macOS)
 
 A downloaded, unnotarized app is quarantined. Users open it once with **right-click → Open →

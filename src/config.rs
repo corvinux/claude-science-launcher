@@ -207,6 +207,31 @@ pub struct Target {
     pub identity_file: Option<PathBuf>,
     #[serde(default)]
     pub known_hosts: Option<PathBuf>,
+    /// How the user signs in to the target server (a jump server always uses a key).
+    #[serde(default, skip_serializing_if = "Auth::is_key")]
+    pub auth: Auth,
+}
+
+/// Sign-in method for a target.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Auth {
+    /// SSH key (`identity_file`, or the usual `~/.ssh/id_*`), via ssh-agent when it holds it.
+    #[default]
+    Key,
+    /// The account password, asked for on every connection (remembered in memory only, for
+    /// reconnecting).
+    Password,
+}
+
+impl Auth {
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's skip_serializing_if passes a reference"
+    )]
+    fn is_key(&self) -> bool {
+        *self == Self::Key
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,6 +252,7 @@ pub struct SimpleSetup {
     pub user: String,
     /// `None`: the usual `~/.ssh/id_*` key.
     pub identity_file: Option<PathBuf>,
+    pub auth: Auth,
     pub remote_app_port: u16,
     pub remote_sandbox_port: u16,
     /// Remote paths; a leading `~/` means the remote user's home.
@@ -242,6 +268,7 @@ impl SimpleSetup {
             ssh_port: default_ssh_port(),
             user: user.to_owned(),
             identity_file: None,
+            auth: Auth::Key,
             remote_app_port: 8100,
             remote_sandbox_port: 8101,
             claude_science: "~/.local/bin/claude-science".to_owned(),
@@ -276,6 +303,7 @@ impl Config {
             claude_science: setup.claude_science.trim().to_owned(),
             identity_file: setup.identity_file.clone(),
             known_hosts: None,
+            auth: setup.auth,
         };
         let config = Self {
             default_target: Some(target.name.clone()),
@@ -583,7 +611,7 @@ pub fn resolve_config_path(explicit: Option<PathBuf>) -> Result<PathBuf> {
 }
 
 /// Expands a leading `~/` (or a lone `~`) to the local home directory.
-fn expand_home(path: &Path) -> Result<PathBuf> {
+pub(crate) fn expand_home(path: &Path) -> Result<PathBuf> {
     match path.strip_prefix("~") {
         Ok(rest) => Ok(dirs::home_dir().ok_or(ConfigError::NoHomeDir)?.join(rest)),
         Err(_) => Ok(path.to_owned()),
