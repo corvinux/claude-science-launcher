@@ -34,7 +34,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
 const MIN_WINDOW_WIDTH: f32 = 960.0;
-const MIN_WINDOW_HEIGHT: f32 = 640.0;
+const MIN_WINDOW_HEIGHT: f32 = 480.0;
 /// Plan usage limits. Claude Science links here too; its own usage panel has no URL of its own.
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 
@@ -811,18 +811,32 @@ impl App for GuiApp {
                     if let Some(target) = self.target().cloned() {
                         self.header(ui, &target);
                         ui.add_space(12.0);
+                        // Logs has its own scroll area sized to the remaining height; every
+                        // other page scrolls as a whole so small screens reach its end.
                         match self.tab {
-                            Tab::Overview => self.overview(ui, &target),
-                            Tab::Configuration => Self::configuration(ui, &target),
-                            Tab::Diagnostics => self.diagnostics(ui, &target),
+                            Tab::Overview => page_scroll(ui, |ui| self.overview(ui, &target)),
+                            Tab::Configuration => {
+                                page_scroll(ui, |ui| Self::configuration(ui, &target));
+                            }
+                            Tab::Diagnostics => {
+                                page_scroll(ui, |ui| self.diagnostics(ui, &target));
+                            }
                             Tab::Logs => self.logs_tab(ui),
                         }
                     } else {
-                        self.no_target_view(ui);
+                        page_scroll(ui, |ui| self.no_target_view(ui));
                     }
                 });
         });
     }
+}
+
+/// Shows `add_contents` in a vertical scroll area that fills the remaining page.
+fn page_scroll(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt("page-scroll")
+        .auto_shrink([false, false])
+        .show(ui, add_contents);
 }
 
 fn local_app_port_for(target: &Target) -> u16 {

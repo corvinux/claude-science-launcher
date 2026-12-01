@@ -9,7 +9,7 @@ bugs.
 
 ## [Unreleased]
 
-## [0.5.0] - 2026-12-01
+## [0.5.0] - 2026-12-02
 
 ### Added
 
@@ -40,6 +40,8 @@ bugs.
 
 - Light theme: dark text on dark buttons.
 - Remote commands report their exit status (it arrives after the end of their output).
+- Small screens: Overview, Configuration, Diagnostics and the setup page scroll, so their lower
+  part is reachable; the window can be made as low as 480 points.
 
 ## [0.4.0-alpha.50] - 2026-11-29
 

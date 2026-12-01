@@ -54,6 +54,18 @@ xdotool mousemove 824 111 click 1
 sleep 1
 import -window root /out/gui-overview-sand.png
 
+# On a small screen the Overview must scroll to its end (the minimum window size).
+win=$(xdotool search --name "Claude Science Launcher" | head -1)
+xdotool windowsize "$win" 960 480
+sleep 1
+import -window root /out/gui-small-top.png
+xdotool mousemove 600 400
+for _ in $(seq 15); do xdotool click 5; sleep 0.1; done
+sleep 1
+import -window root /out/gui-small-scrolled.png
+cmp -s /out/gui-small-top.png /out/gui-small-scrolled.png \
+    && { echo "the Overview did not scroll in a small window"; exit 1; }
+
 # A second start must not open another window: it asks the running one to show itself and
 # exits successfully.
 timeout 10 "${BIN:-/target/release/claude-science-launcher}" gui \
@@ -64,4 +76,4 @@ sleep 1
     || { echo "a second launcher window appeared"; exit 1; }
 
 kill -0 "$app" || { echo "launcher crashed during interaction:"; cat /out/gui.log; exit 1; }
-echo "screenshots: gui-overview.png gui-logs.png gui-settings.png gui-settings-light.png gui-settings-closed.png gui-overview-light.png gui-overview-sand.png"
+echo "screenshots: gui-overview.png gui-logs.png gui-settings.png gui-settings-light.png gui-settings-closed.png gui-overview-light.png gui-overview-sand.png gui-small-top.png gui-small-scrolled.png"
