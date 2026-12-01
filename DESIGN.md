@@ -1,4 +1,4 @@
-# Design: Claude Science Launcher 0.4
+# Design: Claude Science Launcher
 
 ## Goal
 
@@ -48,7 +48,7 @@ The managed browser executable is discovered from common platform locations or t
 
 ## Visual refinement
 
-The alpha.22 Overview favors one wide Connection card followed by paired Target and Claude Science cards, with a full-width Status summary. The layout keeps the selected target and primary connection action visually dominant while leaving diagnostic detail in dedicated tabs. Cards request the available width so the final status block does not collapse to its content width.
+The Overview favors one wide Connection card followed by paired Target and Claude Science cards, with a full-width Status summary. The layout keeps the selected target and primary connection action visually dominant while leaving diagnostic detail in dedicated tabs. Cards request the available width so the final status block does not collapse to its content width.
 
 ## Window sizing
 
@@ -61,12 +61,22 @@ The browser session accepts an optional configured executable. Discovery then ho
 
 ## Launcher visual language
 
-The 0.4.x GUI uses a compact desktop-utility composition: dark neutral surfaces, restrained blue selection accents, compact icon controls in the top bar, a lightweight target sidebar, understated content cards, and visible Quit actions. The top-bar Quit control is intentionally available without opening Settings or the tray menu. The visual hierarchy favors the selected target and current connection action over decorative dashboard elements.
+The GUI uses a compact desktop-utility composition: dark neutral surfaces, restrained blue selection accents, compact icon controls in the top bar, a lightweight target sidebar, understated content cards, and visible Quit actions. The top-bar Quit control is intentionally available without opening Settings or the tray menu. The visual hierarchy favors the selected target and current connection action over decorative dashboard elements.
 
 
-## 0.4.0-alpha.28 visual baseline
+## Visual baseline
 
 - Logs use a dedicated workspace with Launcher/SSH/Browser/Claude Science selectors.
 - Launcher log supports auto-scroll, clear, copy and export.
 - A bottom status bar summarizes connection, target, local endpoint and browser state.
 - The header carries app identity, connection state and compact global actions.
+
+## Tray window lifecycle on Niri
+
+The desktop window lifecycle is independent from the Claude Science SSH lifecycle.
+
+Hide-to-tray leaves the launcher process, tray icon, and SSH tunnel alive. Quit disconnects and terminates the application.
+
+On Linux/Niri, the generic Wayland viewport visibility operation is not sufficient for this UX. The launcher therefore uses the Niri IPC socket to find its stable app-id `io.github.corvinux.claude-science-launcher`, moves that window to an out-of-range workspace index (Niri resolves this to the bottommost empty workspace), and uses `focus=false` so the user's current workspace remains visible. Restore moves the launcher to the currently focused workspace and explicitly focuses the window.
+
+The Niri backend is Linux-only. Windows and macOS binaries do not link the Niri IPC crate and retain their native viewport-visibility fallback.

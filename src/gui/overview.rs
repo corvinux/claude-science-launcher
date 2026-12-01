@@ -295,7 +295,13 @@ impl GuiApp {
             key_value(ui, "Data directory", &target.data_dir);
             key_value(ui, "Claude Science", &target.claude_science);
             ui.separator();
-            ui.label(RichText::new("Configuration is read-only in the alpha GUI. Edit config.toml directly for now.").small().weak());
+            ui.label(
+                RichText::new(
+                    "Configuration is read-only here. Edit config.toml directly for now.",
+                )
+                .small()
+                .weak(),
+            );
         });
     }
 

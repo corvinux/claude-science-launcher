@@ -2,20 +2,18 @@
 
 Cross-platform Rust launcher for remote Claude Science instances over SSH.
 
-## 0.4.0-alpha.1
-
-This release adds the first native desktop GUI while retaining the CLI transport layer.
+One executable with a native desktop GUI and a command-line interface. See
+[CHANGELOG.md](CHANGELOG.md) for what changed in each version.
 
 Supported platforms:
-- Linux (including Wayland desktops such as Niri)
+- Linux (including Wayland desktops such as Niri, and X11)
 - macOS
 - Windows 11+
 
-The GUI is built with `eframe`/`egui` 0.37.0. eframe provides native builds for Linux, macOS and Windows and defaults to the wgpu renderer; its default native feature set includes Wayland and X11 support. The launcher also assigns a stable Wayland application ID (`io.github.corvinux.claude-science-launcher`) for compositor grouping and desktop integration.
-
-### 0.4.0-alpha.9 additions
-
-This iteration adds an owned managed-browser lifecycle and state-aware system-tray controls. Managed mode is the default; the normal system browser remains available as an explicit configuration option.
+The GUI is built with `eframe`/`egui` 0.37 (wgpu renderer, Wayland and X11). The launcher uses
+the stable application ID `io.github.corvinux.claude-science-launcher` for compositor grouping
+and desktop integration. Managed browser mode is the default; the normal system browser remains
+available as a configuration option.
 
 ### User experience
 
