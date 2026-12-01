@@ -140,7 +140,7 @@ jj new
 Versions follow plain SemVer (`0.5.0`, `0.5.1`, …; no `-alpha.N`). Add user-visible changes
 under `## [Unreleased]` in `CHANGELOG.md` (Keep a Changelog: Added / Changed / Fixed / Removed);
 on release, move them to `## [x.y.z] - date`, bump `version` in `Cargo.toml` and update the
-compare links. Commit messages carry no `Co-Authored-By` trailer.
+compare links. Commit messages carry no `Co-Authored-By` or `Claude-Session` trailer.
 
 ## Debian 12 build deps
 `libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev` (+ GTK3 dev for `rfd`).
