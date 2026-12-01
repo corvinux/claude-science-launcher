@@ -3,10 +3,10 @@
 //! trusting the server and unlocking the key.
 
 use super::GuiApp;
-use super::theme::ACCENT_MUTED;
+use super::theme::palette;
 use super::widgets::card;
 use crate::config::{Config, SimpleSetup, resolve_identity_file};
-use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke};
+use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::path::PathBuf;
 
 /// The setup form's text fields (strings, so half-typed input survives).
@@ -96,8 +96,8 @@ impl GuiApp {
 
     fn config_error_card(&mut self, ui: &mut egui::Ui, error: &str) {
         Frame::NONE
-            .fill(Color32::from_rgb(57, 28, 34))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(137, 61, 73)))
+            .fill(palette(ui.ctx()).error_bg)
+            .stroke(Stroke::new(1.0, palette(ui.ctx()).danger_stroke))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(13, 10))
             .show(ui, |ui| {
@@ -185,13 +185,13 @@ impl GuiApp {
                 });
             ui.add_space(10.0);
             if let Some(error) = &self.setup.error {
-                ui.colored_label(Color32::from_rgb(225, 95, 105), error);
+                ui.colored_label(palette(ui.ctx()).critical, error);
                 ui.add_space(6.0);
             }
             if ui
                 .add(
                     egui::Button::new(RichText::new("Save and connect").strong())
-                        .fill(ACCENT_MUTED)
+                        .fill(palette(ui.ctx()).accent_fill)
                         .min_size(egui::vec2(160.0, 32.0)),
                 )
                 .clicked()

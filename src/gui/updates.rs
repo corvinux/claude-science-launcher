@@ -3,7 +3,7 @@
 //! download/install flow per platform (see `crate::update`).
 
 use super::GuiApp;
-use super::theme::ACCENT_MUTED;
+use super::theme::palette;
 use crate::update::{self, Release};
 use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 use std::path::PathBuf;
@@ -148,7 +148,7 @@ impl GuiApp {
             UpdateState::Available(release) => Some(release.clone()),
             _ => None,
         };
-        let color = ui.visuals().selection.bg_fill;
+        let color = palette(ui.ctx()).accent;
         Frame::NONE
             .fill(color.linear_multiply(0.12))
             .stroke(Stroke::new(1.0, color.linear_multiply(0.5)))
@@ -175,7 +175,7 @@ impl GuiApp {
                                 && ui
                                     .add(
                                         egui::Button::new(RichText::new("Install").strong())
-                                            .fill(ACCENT_MUTED),
+                                            .fill(palette(ui.ctx()).accent_fill),
                                     )
                                     .clicked()
                             {

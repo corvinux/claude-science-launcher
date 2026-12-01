@@ -3,7 +3,7 @@
 //! GUI preferences are stored by eframe (see `preferences.rs`); connection settings live in
 //! `config.toml`, which can be opened and reloaded from here.
 
-use super::theme::{ACCENT_MUTED, ThemeMode};
+use super::theme::{ThemeMode, palette};
 use super::{GuiApp, VERSION};
 use crate::config::BrowserMode;
 use crate::desktop;
@@ -48,7 +48,7 @@ impl GuiApp {
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(egui::Button::new("Close").fill(ACCENT_MUTED))
+                        .add(egui::Button::new("Close").fill(palette(ui.ctx()).accent_fill))
                         .clicked()
                     {
                         close = true;
@@ -63,10 +63,11 @@ impl GuiApp {
 
     fn appearance_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         section(ui, "Appearance");
-        ui.horizontal(|ui| {
-            for (mode, label) in [(ThemeMode::Light, "☀ Light"), (ThemeMode::Dark, "☾ Dark")] {
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Theme");
+            for mode in ThemeMode::ALL {
                 if ui
-                    .selectable_label(self.prefs.theme == mode, label)
+                    .selectable_label(self.prefs.theme == mode, mode.label())
                     .clicked()
                 {
                     self.prefs.theme = mode;

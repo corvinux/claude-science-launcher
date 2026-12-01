@@ -8,9 +8,6 @@ use chrono::{DateTime, Local};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use std::time::Duration;
 
-const WARNING: Color32 = Color32::from_rgb(230, 170, 60);
-const CRITICAL: Color32 = Color32::from_rgb(225, 85, 95);
-
 impl GuiApp {
     /// Draws the usage card; nothing while usage is unknown or unavailable.
     pub(super) fn usage_card(&mut self, ui: &mut egui::Ui) {
@@ -83,11 +80,12 @@ fn draw_limits(ui: &mut egui::Ui, snapshot: &UsageSnapshot) {
 }
 
 fn severity_color(ui: &egui::Ui, limit: &Limit) -> Color32 {
+    let palette = super::theme::palette(ui.ctx());
     match limit.severity.as_str() {
-        "normal" | "" if limit.percent < 80.0 => ui.visuals().selection.bg_fill,
-        "critical" | "error" | "exceeded" => CRITICAL,
-        _ if limit.percent >= 95.0 => CRITICAL,
-        _ => WARNING,
+        "normal" | "" if limit.percent < 80.0 => palette.accent,
+        "critical" | "error" | "exceeded" => palette.critical,
+        _ if limit.percent >= 95.0 => palette.critical,
+        _ => palette.warning,
     }
 }
 

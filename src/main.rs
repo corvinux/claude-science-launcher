@@ -7,6 +7,7 @@ mod console;
 mod desktop;
 mod error;
 mod gui;
+mod instance;
 mod niri;
 mod prompt;
 mod routing;

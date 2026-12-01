@@ -81,7 +81,7 @@ job_gui() {
     timeout 180 "$ENGINE" run --rm \
         -v "$ROOT:/src:ro" -v "$PREFIX-target-linux:/target:ro" -v "$ROOT/target/local-ci:/out" \
         "$PREFIX-gui" /src/ci/gui-smoke.sh
-    log "[gui] screenshots: target/local-ci/gui-{overview,logs,settings,settings-closed}.png"
+    log "[gui] screenshots: target/local-ci/gui-*.png"
 }
 
 failed=()

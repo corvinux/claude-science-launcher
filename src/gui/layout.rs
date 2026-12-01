@@ -1,6 +1,6 @@
 //! Window chrome: top bar, sidebar and target header.
 
-use super::theme::{ACCENT, ACCENT_HOVER, ACCENT_MUTED, DANGER, ThemeMode};
+use super::theme::palette;
 use super::{ConnectionState, GuiApp, Tab, VERSION};
 use crate::config::Target;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
@@ -12,13 +12,14 @@ impl GuiApp {
             .show(ui, |ui| {
                 ui.set_min_height(58.0);
                 ui.horizontal(|ui| {
+                    let p = palette(ui.ctx());
                     Frame::NONE
-                        .fill(ACCENT_MUTED)
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(49, 79, 118)))
+                        .fill(p.accent)
+                        .stroke(Stroke::new(1.0, p.accent_stroke))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(Margin::same(8))
                         .show(ui, |ui| {
-                            ui.label(RichText::new("⚗").size(21.0).color(Color32::WHITE));
+                            ui.label(RichText::new("⚗").size(21.0).color(p.on_accent));
                         });
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
@@ -33,10 +34,18 @@ impl GuiApp {
                         ConnectionState::Disconnected => "Ready",
                     };
                     Frame::NONE
-                        .fill(self.session.state.color().linear_multiply(0.12))
+                        .fill(
+                            self.session
+                                .state
+                                .color(palette(ui.ctx()))
+                                .linear_multiply(0.12),
+                        )
                         .stroke(Stroke::new(
                             1.0,
-                            self.session.state.color().linear_multiply(0.32),
+                            self.session
+                                .state
+                                .color(palette(ui.ctx()))
+                                .linear_multiply(0.32),
                         ))
                         .corner_radius(CornerRadius::same(8))
                         .inner_margin(Margin::symmetric(10, 5))
@@ -45,7 +54,7 @@ impl GuiApp {
                                 RichText::new(format!("● {state_text}"))
                                     .size(10.5)
                                     .strong()
-                                    .color(self.session.state.color()),
+                                    .color(self.session.state.color(palette(ui.ctx()))),
                             );
                         });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -77,8 +86,8 @@ impl GuiApp {
                             .add(
                                 egui::Button::new("")
                                     .min_size(egui::vec2(32.0, 30.0))
-                                    .fill(DANGER)
-                                    .stroke(Stroke::new(1.0, Color32::from_rgb(148, 66, 80))),
+                                    .fill(palette(ui.ctx()).danger_fill)
+                                    .stroke(Stroke::new(1.0, palette(ui.ctx()).danger_stroke)),
                             )
                             .on_hover_text("Disconnect and quit");
                         super::widgets::paint_power_icon(
@@ -102,22 +111,19 @@ impl GuiApp {
                             self.show_settings = true;
                         }
 
-                        let theme_label = match self.prefs.theme {
-                            ThemeMode::Dark => "☾",
-                            ThemeMode::Light => "☀",
-                        };
+                        let system_dark = Self::system_dark(ui.ctx());
+                        let theme_label = if palette(ui.ctx()).dark { "☾" } else { "☀" };
                         let theme = ui
                             .add(
                                 egui::Button::new(RichText::new(theme_label).size(15.0))
                                     .min_size(egui::vec2(32.0, 30.0))
                                     .stroke(Stroke::NONE),
                             )
-                            .on_hover_text("Toggle light / dark theme");
+                            .on_hover_text(
+                                "Switch between light and dark (more themes in Settings)",
+                            );
                         if theme.clicked() {
-                            self.prefs.theme = match self.prefs.theme {
-                                ThemeMode::Dark => ThemeMode::Light,
-                                ThemeMode::Light => ThemeMode::Dark,
-                            };
+                            self.prefs.theme = self.prefs.theme.toggled(system_dark);
                             self.apply_theme(ui.ctx());
                         }
                     });
@@ -137,13 +143,14 @@ impl GuiApp {
         let targets = self.config.targets.clone();
         for (idx, target) in targets.iter().enumerate() {
             let selected = self.selected_target == idx;
+            let p = palette(ui.ctx());
             let fill = if selected {
-                ACCENT_MUTED
+                p.accent_fill
             } else {
                 Color32::TRANSPARENT
             };
             let stroke = if selected {
-                Stroke::new(1.0, Color32::from_rgb(67, 109, 163))
+                Stroke::new(1.0, p.accent_stroke)
             } else {
                 Stroke::new(1.0, Color32::TRANSPARENT)
             };
@@ -156,7 +163,7 @@ impl GuiApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("●").size(10.0).color(
                             if self.session.state == ConnectionState::Connected && selected {
-                                self.session.state.color()
+                                self.session.state.color(palette(ui.ctx()))
                             } else {
                                 ui.visuals().weak_text_color()
                             },
@@ -198,8 +205,8 @@ impl GuiApp {
                 .add_sized(
                     [ui.available_width(), 28.0],
                     egui::Button::new(RichText::new("Quit").strong())
-                        .fill(DANGER)
-                        .stroke(Stroke::new(1.0, Color32::from_rgb(148, 66, 80))),
+                        .fill(palette(ui.ctx()).danger_fill)
+                        .stroke(Stroke::new(1.0, palette(ui.ctx()).danger_stroke)),
                 )
                 .on_hover_text("Disconnect and quit Claude Science Launcher");
             if quit.clicked() {
@@ -222,13 +229,14 @@ impl GuiApp {
 
     pub(super) fn sidebar_tab(&mut self, ui: &mut egui::Ui, tab: Tab, text: &str) {
         let selected = self.tab == tab;
+        let p = palette(ui.ctx());
         let fill = if selected {
-            ACCENT_MUTED
+            p.accent_fill
         } else {
             Color32::TRANSPARENT
         };
         let stroke = if selected {
-            Stroke::new(1.0, Color32::from_rgb(67, 109, 163))
+            Stroke::new(1.0, p.accent_stroke)
         } else {
             Stroke::new(1.0, Color32::TRANSPARENT)
         };
@@ -279,21 +287,27 @@ impl GuiApp {
                 } else {
                     "Connect"
                 };
-                let button = egui::Button::new(RichText::new(label).size(11.5).strong())
-                    .min_size(egui::vec2(if connected { 96.0 } else { 88.0 }, 31.0))
-                    .fill(if connected {
-                        ui.visuals().faint_bg_color
+                let p = palette(ui.ctx());
+                let text = RichText::new(label).size(11.5).strong();
+                let button = egui::Button::new(if connected {
+                    text
+                } else {
+                    text.color(p.on_accent)
+                })
+                .min_size(egui::vec2(if connected { 96.0 } else { 88.0 }, 31.0))
+                .fill(if connected {
+                    ui.visuals().faint_bg_color
+                } else {
+                    p.accent
+                })
+                .stroke(Stroke::new(
+                    1.0,
+                    if connected {
+                        ui.visuals().window_stroke().color
                     } else {
-                        ACCENT
-                    })
-                    .stroke(Stroke::new(
-                        1.0,
-                        if connected {
-                            ui.visuals().window_stroke().color
-                        } else {
-                            ACCENT_HOVER
-                        },
-                    ));
+                        p.accent_stroke
+                    },
+                ));
                 let response = ui.add_enabled(!connecting, button);
                 if response.clicked() {
                     if connected {

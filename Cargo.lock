@@ -907,6 +907,7 @@ dependencies = [
  "dirs",
  "eframe",
  "getifaddrs",
+ "getrandom 0.3.4",
  "http-body-util",
  "hyper",
  "hyper-util",

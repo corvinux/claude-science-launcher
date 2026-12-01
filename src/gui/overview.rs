@@ -1,11 +1,11 @@
 //! Overview, Configuration and Diagnostics tabs.
 
 use super::logs::log_feed;
-use super::theme::ACCENT_MUTED;
+use super::theme::palette;
 use super::widgets::{card, connection_step, key_value, status_metric};
 use super::{ConnectionState, GuiApp, Tab, local_app_port_for, local_sandbox_port_for};
 use crate::config::{RouteType, Target};
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
+use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 
 impl GuiApp {
     pub(super) fn overview(&mut self, ui: &mut egui::Ui, target: &Target) {
@@ -40,10 +40,10 @@ impl GuiApp {
         if self.session.state == ConnectionState::Error
             && let Some(notice) = self.session.error_notice.clone()
         {
-            let error_color = self.session.state.color();
+            let error_color = self.session.state.color(palette(ui.ctx()));
             Frame::NONE
-                .fill(Color32::from_rgb(57, 28, 34))
-                .stroke(Stroke::new(1.0, Color32::from_rgb(137, 61, 73)))
+                .fill(palette(ui.ctx()).error_bg)
+                .stroke(Stroke::new(1.0, palette(ui.ctx()).danger_stroke))
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(Margin::symmetric(13, 10))
                 .show(ui, |ui| {
@@ -61,7 +61,7 @@ impl GuiApp {
                             if ui
                                 .add(
                                     egui::Button::new(RichText::new("Retry").strong())
-                                        .fill(ACCENT_MUTED),
+                                        .fill(palette(ui.ctx()).accent_fill),
                                 )
                                 .clicked()
                             {
@@ -92,7 +92,7 @@ impl GuiApp {
                     "Route",
                     &self.route_short(target),
                     self.session.state == ConnectionState::Connected,
-                    self.session.state.color(),
+                    self.session.state.color(palette(ui.ctx())),
                 );
                 connection_step(
                     ui,
@@ -103,14 +103,14 @@ impl GuiApp {
                         "Not connected"
                     },
                     self.session.state == ConnectionState::Connected,
-                    self.session.state.color(),
+                    self.session.state.color(palette(ui.ctx())),
                 );
                 connection_step(
                     ui,
                     "Port forwarding",
                     &local_ports,
                     self.session.state == ConnectionState::Connected,
-                    self.session.state.color(),
+                    self.session.state.color(palette(ui.ctx())),
                 );
                 connection_step(
                     ui,
@@ -121,7 +121,7 @@ impl GuiApp {
                         "Offline"
                     },
                     self.session.state == ConnectionState::Connected,
-                    self.session.state.color(),
+                    self.session.state.color(palette(ui.ctx())),
                 );
             });
 
@@ -139,7 +139,7 @@ impl GuiApp {
                             RichText::new(if ready { "● Ready" } else { "○ Offline" })
                                 .small()
                                 .color(if ready {
-                                    Color32::from_rgb(65, 210, 125)
+                                    palette(ui.ctx()).success
                                 } else {
                                     ui.visuals().weak_text_color()
                                 }),
@@ -175,7 +175,7 @@ impl GuiApp {
                 let button = egui::Button::new(RichText::new(open_label).strong())
                     .min_size(egui::vec2(ui.available_width(), 32.0))
                     .fill(if open_enabled {
-                        ACCENT_MUTED
+                        palette(ui.ctx()).accent_fill
                     } else {
                         ui.visuals().faint_bg_color
                     });
@@ -189,8 +189,9 @@ impl GuiApp {
         card(ui, "Status", |ui| {
             // Capture immutable visual values before `columns` mutably borrows `ui`.
             let status_text_color = ui.visuals().text_color();
+            let state_color = self.session.state.color(palette(ui.ctx()));
             let browser_open_color = if self.session.browser_opened {
-                Color32::from_rgb(65, 210, 125)
+                palette(ui.ctx()).success
             } else {
                 ui.visuals().weak_text_color()
             };
@@ -204,7 +205,7 @@ impl GuiApp {
                         ConnectionState::Error => "Error",
                         ConnectionState::Disconnected => "Ready",
                     },
-                    self.session.state.color(),
+                    state_color,
                 );
                 status_metric(&mut cols[1], "Local endpoint", &endpoint, status_text_color);
                 status_metric(&mut cols[2], "Browser", browser_status, browser_open_color);
@@ -243,7 +244,7 @@ impl GuiApp {
             ),
             None => format!("Reconnecting (attempt {})…", reconnect.attempt),
         };
-        let color = ConnectionState::Connecting.color();
+        let color = ConnectionState::Connecting.color(palette(ui.ctx()));
         Frame::NONE
             .fill(color.linear_multiply(0.10))
             .stroke(Stroke::new(1.0, color.linear_multiply(0.45)))
@@ -269,7 +270,10 @@ impl GuiApp {
                         }
                         if reconnect.due.is_some()
                             && ui
-                                .add(egui::Button::new("Reconnect now").fill(ACCENT_MUTED))
+                                .add(
+                                    egui::Button::new("Reconnect now")
+                                        .fill(palette(ui.ctx()).accent_fill),
+                                )
                                 .clicked()
                         {
                             self.session.reconnect_now();

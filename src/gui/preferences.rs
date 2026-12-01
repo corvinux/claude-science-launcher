@@ -31,7 +31,7 @@ pub(super) struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            theme: ThemeMode::Dark,
+            theme: ThemeMode::System,
             connect_on_start: false,
             start_in_tray: false,
             close_to_tray: true,

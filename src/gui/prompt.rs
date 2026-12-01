@@ -2,7 +2,7 @@
 //! unknown host key. Cancelling answers "no"; the worker then fails with a clear error.
 
 use super::GuiApp;
-use super::theme::ACCENT_MUTED;
+use super::theme::palette;
 use crate::prompt::{Answer, Question};
 use eframe::egui::{self, Align, CornerRadius, Frame, Key, Layout, Margin, RichText};
 use zeroize::Zeroize;
@@ -73,7 +73,10 @@ impl GuiApp {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .add(egui::Button::new(RichText::new("Unlock").strong()).fill(ACCENT_MUTED))
+                    .add(
+                        egui::Button::new(RichText::new("Unlock").strong())
+                            .fill(palette(ui.ctx()).accent_fill),
+                    )
                     .clicked()
                     || submitted
                 {
@@ -116,7 +119,7 @@ fn trust_form(ui: &mut egui::Ui, host: &str, key_type: &str, fingerprint: &str) 
             if ui
                 .add(
                     egui::Button::new(RichText::new("Trust and connect").strong())
-                        .fill(ACCENT_MUTED),
+                        .fill(palette(ui.ctx()).accent_fill),
                 )
                 .clicked()
             {

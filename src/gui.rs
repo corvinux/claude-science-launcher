@@ -64,17 +64,31 @@ impl ConnectionState {
         }
     }
 
-    fn color(self) -> Color32 {
+    fn color(self, palette: theme::Palette) -> Color32 {
         match self {
-            Self::Disconnected => Color32::from_rgb(120, 130, 145),
-            Self::Connecting => Color32::from_rgb(245, 180, 50),
-            Self::Connected => Color32::from_rgb(60, 205, 125),
-            Self::Error => Color32::from_rgb(220, 75, 85),
+            Self::Disconnected => palette.neutral,
+            Self::Connecting => palette.warning,
+            Self::Connected => palette.success,
+            Self::Error => palette.critical,
         }
     }
 }
 
 pub fn run(config_path: PathBuf) -> anyhow::Result<()> {
+    // Without a usable lock directory the launcher still runs, just without the guard.
+    let instance = match crate::instance::default_dir().map(|dir| crate::instance::acquire(&dir)) {
+        Some(Ok(crate::instance::Acquired::Secondary)) => return Ok(()),
+        Some(Ok(crate::instance::Acquired::Primary(instance))) => Some(instance),
+        Some(Err(err @ crate::instance::InstanceError::Signal(_))) => return Err(err.into()),
+        Some(Err(err)) => {
+            eprintln!(
+                "Single-instance check unavailable: {:#}",
+                anyhow::Error::new(err)
+            );
+            None
+        }
+        None => None,
+    };
     let native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_inner_size([DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT])
@@ -89,7 +103,7 @@ pub fn run(config_path: PathBuf) -> anyhow::Result<()> {
     eframe::run_native(
         "Claude Science Launcher",
         native_options,
-        Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, config_path)))),
+        Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, config_path, instance)))),
     )
     .map_err(|err| anyhow::anyhow!("GUI failed to start: {err}"))
 }
@@ -119,10 +133,25 @@ struct GuiApp {
     hidden_to_tray: bool,
     browser: BrowserSession,
     clipboard: Option<arboard::Clipboard>,
+    /// Another start of the launcher asked for the window.
+    activation: mpsc::Receiver<()>,
 }
 
 impl GuiApp {
-    fn new(cc: &CreationContext<'_>, config_path: PathBuf) -> Self {
+    fn new(
+        cc: &CreationContext<'_>,
+        config_path: PathBuf,
+        instance: Option<crate::instance::Instance>,
+    ) -> Self {
+        let (activation_tx, activation) = mpsc::channel();
+        if let Some(instance) = instance {
+            let ctx = cc.egui_ctx.clone();
+            // Wakes the UI the same way the tray does, which also works while it is hidden.
+            instance.listen(move || {
+                let _ = activation_tx.send(());
+                ctx.request_repaint();
+            });
+        }
         let (config, config_error) = match Config::load(&config_path) {
             Ok(config) => (config, None),
             // `{:#}` on an anyhow error includes the source chain (e.g. the TOML parse error).
@@ -161,6 +190,7 @@ impl GuiApp {
             hidden_to_tray: false,
             browser: BrowserSession::new(browser_mode, browser_executable),
             clipboard: None,
+            activation,
         };
         if let Some(error) = &app.config_error {
             app.session.error_notice = Some(ErrorKind::Config.notice(error));
@@ -470,6 +500,14 @@ impl GuiApp {
         }
     }
 
+    fn poll_activation(&mut self, ctx: &egui::Context) {
+        if self.activation.try_iter().count() > 0 {
+            self.show_from_tray(ctx);
+            self.session
+                .log("Launcher already running; showing its window".to_owned());
+        }
+    }
+
     fn poll_tray_events(&mut self, ctx: &egui::Context) {
         let mut commands = Vec::new();
         if let Some(tray) = self.tray.as_ref() {
@@ -665,8 +703,10 @@ impl App for GuiApp {
             self.quit_application(ui.ctx());
         }
         self.apply_startup_preferences(ui.ctx());
+        self.apply_theme(ui.ctx());
 
         self.poll_tray_events(ui.ctx());
+        self.poll_activation(ui.ctx());
         self.poll_events(ui.ctx());
         if self.session.state == ConnectionState::Connected
             && self.session.browser_opened
@@ -722,7 +762,7 @@ impl App for GuiApp {
                             ui.label(
                                 RichText::new("●")
                                     .size(10.0)
-                                    .color(self.session.state.color()),
+                                    .color(self.session.state.color(theme::palette(ui.ctx()))),
                             );
                             ui.label(
                                 RichText::new(self.session.state.label())

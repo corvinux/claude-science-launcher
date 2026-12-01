@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside the csl-ci-gui image: starts the launcher on a virtual X display, takes a screenshot
 # of the Overview, clicks the Logs tab and takes a second one, then opens Settings (gear) and
-# takes a third. Output goes to /out.
+# takes a third, switches themes, and checks that a second start reuses the window.
+# Output goes to /out.
 set -euo pipefail
 
 export DISPLAY=:99 XDG_RUNTIME_DIR=/tmp/xdg
@@ -34,9 +35,33 @@ import -window root /out/gui-logs.png
 xdotool mousemove 118 696 click 1
 sleep 2
 import -window root /out/gui-settings.png
-xdotool mousemove 804 283 click 1
+# Theme presets in Settings → Appearance (System is selected first; Xvfb reports no system
+# theme, which resolves to Dark).
+xdotool mousemove 537 168 click 1
+sleep 1
+import -window root /out/gui-settings-light.png
+xdotool mousemove 824 111 click 1
 sleep 1
 import -window root /out/gui-settings-closed.png
+xdotool mousemove 118 253 click 1
+sleep 1
+import -window root /out/gui-overview-light.png
+xdotool mousemove 118 696 click 1
+sleep 1
+xdotool mousemove 650 168 click 1
+sleep 1
+xdotool mousemove 824 111 click 1
+sleep 1
+import -window root /out/gui-overview-sand.png
+
+# A second start must not open another window: it asks the running one to show itself and
+# exits successfully.
+timeout 10 "${BIN:-/target/release/claude-science-launcher}" gui \
+    --config "${CONFIG:-/src/config.example.toml}" >/out/gui-second.log 2>&1 \
+    || { echo "second start did not exit cleanly:"; cat /out/gui-second.log; exit 1; }
+sleep 1
+[ "$(xdotool search --name "Claude Science Launcher" | wc -l)" -eq 1 ] \
+    || { echo "a second launcher window appeared"; exit 1; }
 
 kill -0 "$app" || { echo "launcher crashed during interaction:"; cat /out/gui.log; exit 1; }
-echo "screenshots: gui-overview.png gui-logs.png gui-settings.png gui-settings-closed.png"
+echo "screenshots: gui-overview.png gui-logs.png gui-settings.png gui-settings-light.png gui-settings-closed.png gui-overview-light.png gui-overview-sand.png"

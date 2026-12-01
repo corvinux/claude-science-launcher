@@ -1,7 +1,7 @@
 //! Log views: filtering, redaction, copy/export and the log feed widget.
 
 use super::GuiApp;
-use super::theme::ACCENT_MUTED;
+use super::theme::{Palette, palette};
 use anyhow::Context;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -175,12 +175,12 @@ impl GuiApp {
                             }),
                         )
                         .fill(if selected {
-                            ACCENT_MUTED
+                            palette(ui.ctx()).accent_fill
                         } else {
                             Color32::TRANSPARENT
                         })
                         .stroke(if selected {
-                            Stroke::new(1.0, Color32::from_rgb(67, 109, 163))
+                            Stroke::new(1.0, palette(ui.ctx()).accent_stroke)
                         } else {
                             Stroke::NONE
                         })
@@ -241,7 +241,7 @@ impl GuiApp {
                             )
                             .min_size(egui::vec2(96.0, 28.0))
                             .fill(if self.auto_scroll_logs {
-                                ACCENT_MUTED
+                                palette(ui.ctx()).accent_fill
                             } else {
                                 Color32::TRANSPARENT
                             })
@@ -347,7 +347,7 @@ pub(super) fn log_feed(ui: &mut egui::Ui, logs: &[String], auto_scroll: bool, ma
         .max_height(max_height)
         .show(ui, |ui| {
             for (index, line) in logs.iter().enumerate() {
-                let (badge_fill, badge_text) = log_badge(line);
+                let (badge_fill, badge_text) = log_badge(line, palette(ui.ctx()));
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         [44.0, 20.0],
@@ -376,20 +376,20 @@ pub(super) fn log_feed(ui: &mut egui::Ui, logs: &[String], auto_scroll: bool, ma
         });
 }
 
-pub(super) fn log_badge(line: &str) -> (Color32, &'static str) {
+pub(super) fn log_badge(line: &str, palette: Palette) -> (Color32, &'static str) {
     let lower = line.to_ascii_lowercase();
     if lower.contains("error") || lower.contains("failed") || lower.contains("cannot") {
-        (Color32::from_rgb(80, 38, 48), "ERROR")
+        (palette.badge_error, "ERROR")
     } else if lower.contains("warning") || lower.contains("warn") {
-        (Color32::from_rgb(86, 67, 31), "WARN")
+        (palette.badge_warn, "WARN")
     } else if lower.contains("connected")
         || lower.contains("established")
         || lower.contains("active")
         || lower.contains("ready")
     {
-        (Color32::from_rgb(27, 72, 53), "SUCCESS")
+        (palette.badge_success, "SUCCESS")
     } else {
-        (Color32::from_rgb(30, 60, 91), "INFO")
+        (palette.badge_info, "INFO")
     }
 }
 
