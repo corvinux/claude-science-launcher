@@ -1,7 +1,8 @@
 //! First-run setup: shown instead of the Overview when there is no usable configuration.
 //! It runs the setup worker (`setup …`), which verifies the server, signs in (and with
-//! "password once" installs a launcher key) and finds Claude Science; then it writes a
-//! one-server `config.toml` and connects.
+//! "password once" installs a launcher key) and finds Claude Science, installing and starting
+//! it in the user's account when they ticked that; then it writes a one-server `config.toml`
+//! and connects.
 //!
 //! An organisation can preset the form with `setup-defaults.toml` next to `config.toml`
 //! (see [`crate::setup::SetupDefaults`]).
@@ -32,6 +33,8 @@ pub(super) struct SetupForm {
     /// Remote paths; `{user}` stands for the user name, a leading `~/` for the remote home.
     claude_science: String,
     data_dir: String,
+    /// Install and start Claude Science on the server if it is missing or not running.
+    install: bool,
     error: Option<String>,
     /// What the running setup worker will be finished with.
     pending: Option<(SimpleSetup, SignIn)>,
@@ -81,6 +84,7 @@ impl SetupForm {
                 .clone()
                 .unwrap_or(defaults.claude_science),
             data_dir: org.data_dir.clone().unwrap_or(defaults.data_dir),
+            install: org.install_claude_science.unwrap_or(false),
             error: None,
             pending: None,
         }
@@ -120,7 +124,7 @@ impl SetupForm {
 }
 
 /// The setup worker's arguments: the form's paths first, then the standard ones.
-fn setup_args(setup: &SimpleSetup, sign_in: SignIn) -> Vec<OsString> {
+fn setup_args(setup: &SimpleSetup, sign_in: SignIn, install: bool) -> Vec<OsString> {
     let standard = SimpleSetup::new("", "");
     let mut args: Vec<OsString> = vec![
         "--host".into(),
@@ -139,6 +143,9 @@ fn setup_args(setup: &SimpleSetup, sign_in: SignIn) -> Vec<OsString> {
     ];
     if let Some(key) = &setup.identity_file {
         args.extend(["--identity-file".into(), key.clone().into_os_string()]);
+    }
+    if install {
+        args.push("--install".into());
     }
     for (flag, first, fallback) in [
         (
@@ -293,6 +300,25 @@ impl GuiApp {
                         }
                     });
                 ui.add_space(6.0);
+                ui.checkbox(
+                    &mut self.setup.install,
+                    "Install Claude Science on the server if it is missing",
+                );
+                if self.setup.install {
+                    ui.label(
+                        RichText::new(
+                            "In your own account, with Anthropic's official installer \
+                             (claude.ai/install-claude-science.sh), and kept running as your \
+                             own service on ports reserved for your account. Nothing is installed \
+                             if Claude Science is already there; if it is there but not \
+                             running, it is started as such a service. No administrator rights \
+                             are used.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                }
+                ui.add_space(6.0);
                 egui::CollapsingHeader::new("Advanced")
                     .id_salt("setup-advanced")
                     .show(ui, |ui| {
@@ -387,7 +413,7 @@ impl GuiApp {
         };
         self.setup.error = None;
         let sign_in = self.setup.sign_in;
-        let job = WorkerJob::Setup(setup_args(&setup, sign_in));
+        let job = WorkerJob::Setup(setup_args(&setup, sign_in, self.setup.install));
         let account = format!("{}@{}", setup.user, setup.host);
         self.setup.pending = Some((setup, sign_in));
         let (commands, cmd_rx) = mpsc::channel();
@@ -480,7 +506,7 @@ mod tests {
         assert_eq!(setup.host, "lab.example");
         assert_eq!(setup.auth, Auth::Password);
         assert_eq!(setup.data_dir, "/srv/users/alice/.claude-science");
-        let args = setup_args(&setup, SignIn::Password);
+        let args = setup_args(&setup, SignIn::Password, true);
         let args: Vec<_> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
@@ -493,6 +519,7 @@ mod tests {
             args.windows(2)
                 .any(|w| w == ["--data-dir", "~/.claude-science"])
         );
+        assert!(args.iter().any(|a| a == "--install"));
     }
 
     #[test]

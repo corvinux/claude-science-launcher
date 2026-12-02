@@ -34,11 +34,21 @@ claude_science = "/srv/users/{user}/.local/bin/claude-science"
 data_dir = "/srv/users/{user}/.claude-science"
 remote_app_port = 8100
 remote_sandbox_port = 8101
+# Tick "Install Claude Science on the server if it is missing" (users can still untick it)
+install_claude_science = true
 ```
 
 The setup still checks these paths on the server (falling back to `~/.local/bin/claude-science`
 and `~/.claude-science`) and takes the port from `claude-science status` when Claude Science is
-running, so per-user ports need no preset.
+running, so per-user ports need no preset. When it installs Claude Science, the port pair comes
+from the account's UID (see the README), not from `remote_app_port`.
+
+For the server: the installation runs entirely in the user's account. Install `bubblewrap`
+(0.8 or newer) and `socat` once for the Claude Science sandbox; on Debian 12 these are
+`apt-get install bubblewrap socat curl`. If polkit forbids users to enable lingering for
+themselves, run `loginctl enable-linger <user>` for each user, or Claude Science runs only while
+the user is signed in (the launcher's own connection counts, so it still works, with a short
+wait when connecting).
 
 ## Without an Apple Developer ID (macOS)
 

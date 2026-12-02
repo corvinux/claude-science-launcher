@@ -143,6 +143,17 @@ The setup also finds `claude-science` and its data folder on the server and take
 `claude-science status`. An organisation can preset the form with `setup-defaults.toml` next to
 `config.toml` (see [docs/distribution.md](docs/distribution.md)).
 
+With **Install Claude Science on the server if it is missing** ticked, a new user needs nothing
+on the server beyond an account. If `claude-science` is not there, the setup runs Anthropic's
+installer (`claude.ai/install-claude-science.sh`) in the user's own account, which puts it in
+`~/.local/bin`. Then, unless a `claude-science.service` exists already, it writes
+`~/.config/systemd/user/claude-science.service` and starts it. The service runs on the ports
+reserved for the account: `20000 + 2 × (UID mod 20000)` and the next one (UID 2005 gets
+24010/24011). It also runs `loginctl enable-linger` so Claude Science keeps running after logout.
+Nothing needs root. If bash, curl (or wget) or systemd is missing, the setup lists it for the
+administrator. The installer itself reports on bubblewrap and socat, which the Claude Science
+sandbox needs (`claude-science sandbox status`).
+
 ### One window
 
 Starting the launcher again while it runs (or hides in the tray) shows the running window

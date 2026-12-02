@@ -3,8 +3,14 @@
 //!
 //! It verifies the server's host key, signs in (key or password), with `password-then-key`
 //! creates the launcher's own SSH key and adds it to the server's `authorized_keys`, and looks
-//! for Claude Science (program, data directory, running port). The result is one
-//! `CSL-SETUP {json}` line on stdout; the GUI writes `config.toml` from it.
+//! for Claude Science (program, data directory, running port). With `--install` it also
+//! installs Claude Science in the user's account and starts it as a service when it is
+//! missing or not running (see [`install`]). The result is one `CSL-SETUP {json}` line on
+//! stdout; the GUI writes `config.toml` from it.
+
+mod install;
+
+pub use install::OFFICIAL_INSTALLER;
 
 use crate::config::{expand_home, resolve_identity_file, resolve_known_hosts};
 use crate::error::ErrorKind;
@@ -74,17 +80,45 @@ pub enum SetupError {
          that your home directory is not writable by others)"
     )]
     KeyNotAccepted(#[source] Box<ssh::SshError>),
+    #[error("the server lacks {tools}; ask its administrator to install them")]
+    MissingTools { tools: String },
+    #[error("installing Claude Science failed:\n{detail}")]
+    Install { detail: String },
+    #[error(
+        "Claude Science already runs in your account, but not with the data folder from the \
+         setup form; enter that folder under Advanced (or stop it) and run the setup again"
+    )]
+    OtherDaemon,
+    #[error(
+        "port {port}, which is reserved for your account, is in use on the server; ask its \
+         administrator which program uses it"
+    )]
+    PortBusy { port: u16 },
+    #[error("the path {path} cannot be used in a systemd service (it contains % \\ \" or $)")]
+    UnsupportedPath { path: String },
+    #[error("could not set up the Claude Science service:\n{detail}")]
+    Service { detail: String },
+    #[error("Claude Science did not start; its last log lines:\n{detail}")]
+    NotStarted { detail: String },
 }
 
 impl SetupError {
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::ReadDefaults { .. } | Self::ParseDefaults { .. } => ErrorKind::Config,
+            Self::ReadDefaults { .. }
+            | Self::ParseDefaults { .. }
+            | Self::UnsupportedPath { .. } => ErrorKind::Config,
             Self::WriteKey { .. } | Self::CreateKey(_) | Self::Random(_) | Self::LoadKey { .. } => {
                 ErrorKind::Identity
             }
             Self::KeyNotAccepted(_) => ErrorKind::Authentication,
-            Self::InstallKey { .. } => ErrorKind::Connection,
+            Self::InstallKey { .. }
+            | Self::MissingTools { .. }
+            | Self::Install { .. }
+            | Self::OtherDaemon
+            | Self::PortBusy { .. }
+            | Self::Service { .. }
+            | Self::NotStarted { .. } => ErrorKind::Connection,
         }
     }
 }
@@ -101,6 +135,8 @@ pub struct SetupDefaults {
     pub data_dir: Option<String>,
     pub remote_app_port: Option<u16>,
     pub remote_sandbox_port: Option<u16>,
+    /// Preselects "install Claude Science if it is missing" in the setup form.
+    pub install_claude_science: Option<bool>,
 }
 
 impl SetupDefaults {
@@ -148,6 +184,9 @@ pub struct SetupRequest {
     /// Candidate remote paths, first match wins (a leading `~/` is the remote home).
     pub claude_science: Vec<String>,
     pub data_dir: Vec<String>,
+    /// Installer URL when Claude Science may be installed and started if it is missing or
+    /// not running; `None` only looks for it.
+    pub install: Option<String>,
 }
 
 /// Runs the setup and returns what it found.
@@ -168,10 +207,12 @@ pub async fn run(request: &SetupRequest, prompter: &Prompter) -> anyhow::Result<
         identity,
         prompter: prompter.clone(),
     };
-    let connection = ssh::connect_direct(endpoint(identity)).await?;
+    let mut connection = ssh::connect_direct(endpoint(identity)).await?;
     eprintln!("Signed in to {}", request.host);
 
     let mut report = probe(&connection.session, request).await?;
+    // The key goes first: should the installation below fail, running the setup again
+    // still has a working key on the server.
     if request.sign_in == SignIn::PasswordThenKey {
         let path = launcher_key_path()?;
         let key = ensure_key(&path)?;
@@ -182,15 +223,39 @@ pub async fn run(request: &SetupRequest, prompter: &Prompter) -> anyhow::Result<
         install_key(&connection.session, &line).await?;
         ssh::disconnect(&connection.session).await;
         // Prove the key works before the configuration starts relying on it.
-        let check = ssh::connect_direct(endpoint(Identity::Key(Box::new(key))))
+        connection = ssh::connect_direct(endpoint(Identity::Key(Box::new(key))))
             .await
             .map_err(|err| SetupError::KeyNotAccepted(Box::new(err)))?;
-        ssh::disconnect(&check.session).await;
         eprintln!("The launcher key works; the password is not needed any more");
         report.identity_file = Some(path);
-    } else {
-        ssh::disconnect(&connection.session).await;
     }
+    if let Some(installer) = &request.install
+        && report.app_port.is_none()
+    {
+        let data_dir = report
+            .data_dir
+            .clone()
+            .or_else(|| request.data_dir.first().cloned())
+            .unwrap_or_else(|| "~/.claude-science".to_owned());
+        let installed = install::install_and_start(
+            &connection.session,
+            report.claude_science.as_deref(),
+            &data_dir,
+            installer,
+        )
+        .await;
+        let installed = match installed {
+            Ok(installed) => installed,
+            Err(err) => {
+                ssh::disconnect(&connection.session).await;
+                return Err(err);
+            }
+        };
+        report.claude_science = Some(installed.program);
+        report.data_dir = Some(installed.data_dir);
+        report.app_port = Some(installed.app_port);
+    }
+    ssh::disconnect(&connection.session).await;
     Ok(report)
 }
 
@@ -243,6 +308,9 @@ async fn probe(
                 Some(port) => eprintln!("Claude Science is running on port {port}"),
                 None => eprintln!("Claude Science is not running, so its port is unknown"),
             }
+        }
+        _ if request.install.is_some() => {
+            eprintln!("Claude Science is not installed in your account yet");
         }
         _ => eprintln!(
             "Claude Science was not found at the usual places; check the paths in the setup form"
@@ -383,6 +451,7 @@ mod tests {
                 "~/.local/bin/claude-science".to_owned(),
             ],
             data_dir: vec!["~/.claude-science".to_owned()],
+            install: None,
         }
     }
 
@@ -443,6 +512,11 @@ mod tests {
         assert_eq!(running_port(r#"{"running":true,"port":8110}"#), Some(8110));
         assert_eq!(running_port(r#"{"running":false}"#), None);
         assert_eq!(running_port("not json"), None);
+        // The real output is indented over several lines.
+        assert_eq!(
+            running_port("{\n  \"running\": true,\n  \"pid\": 7,\n  \"port\": 24010\n}\n"),
+            Some(24010)
+        );
     }
 
     #[test]

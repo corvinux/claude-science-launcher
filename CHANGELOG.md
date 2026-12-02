@@ -9,6 +9,25 @@ bugs.
 
 ## [Unreleased]
 
+### Added
+
+- **Install Claude Science for new users.** With *Install Claude Science on the server if it is
+  missing* ticked in the first-run setup (an organisation presets it with
+  `install_claude_science = true` in `setup-defaults.toml`), the setup installs Claude Science in
+  the user's own account with Anthropic's official installer, creates the user service
+  `~/.config/systemd/user/claude-science.service`, keeps it running after logout
+  (`loginctl enable-linger`, when the server allows it) and connects. No administrator rights
+  are used; a server without bash, curl or systemd gets a list for its administrator. An
+  existing installation that is not running is only started.
+- Each account gets its own port pair from its UID: `20000 + 2 × (UID mod 20000)` for the app
+  and the next port for previews, so users never collide, even while one has the service
+  stopped.
+
+### Changed
+
+- Connecting waits up to 20 seconds for a Claude Science that starts with the sign-in (a user
+  service on a server without lingering) instead of failing at once.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

@@ -91,6 +91,13 @@ enum Command {
         /// Candidate Claude Science data directory on the server (repeatable).
         #[arg(long)]
         data_dir: Vec<String>,
+        /// Install Claude Science in the account and start it as a service if it is missing
+        /// or not running.
+        #[arg(long)]
+        install: bool,
+        /// The installer script for `--install`.
+        #[arg(long, default_value = setup::OFFICIAL_INSTALLER, hide = true)]
+        installer_url: String,
     },
 }
 
@@ -122,6 +129,8 @@ async fn run_cli(cli: Cli) -> Result<()> {
             identity_file,
             claude_science,
             data_dir,
+            install,
+            installer_url,
         } => {
             let request = setup::SetupRequest {
                 host,
@@ -131,6 +140,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
                 identity_file,
                 claude_science,
                 data_dir,
+                install: install.then_some(installer_url),
             };
             let prompter = match worker_stdin() {
                 Some((_control, answers)) => {
@@ -581,6 +591,11 @@ async fn print_usage(config: &Config, requested: Option<&str>, json: bool) -> Re
     Ok(())
 }
 
+/// `claude-science url`'s exit status when no daemon runs for the data folder.
+const NO_DAEMON_EXIT: u32 = 4;
+/// Two seconds apart: up to 20 s for a daemon that starts with the sign-in.
+const NO_DAEMON_ATTEMPTS: u32 = 10;
+
 async fn fetch_local_url(
     session: &russh::client::Handle<ssh::LauncherHandler>,
     claude_science: &str,
@@ -594,7 +609,20 @@ async fn fetch_local_url(
         shell_quote(data_dir),
     );
 
-    let (stdout, stderr, exit_status) = ssh::remote_exec(session, &command).await?;
+    // Without lingering, the user's services (Claude Science among them) start only with
+    // this sign-in, so give the daemon a moment before reporting that none runs.
+    let mut attempts = 0;
+    let (stdout, stderr, exit_status) = loop {
+        let result = ssh::remote_exec(session, &command).await?;
+        attempts += 1;
+        if result.2 != Some(NO_DAEMON_EXIT) || attempts >= NO_DAEMON_ATTEMPTS {
+            break result;
+        }
+        if attempts == 1 {
+            eprintln!("Waiting for Claude Science to start on the server ...");
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
 
     if let Some(code) = exit_status
         && code != 0
