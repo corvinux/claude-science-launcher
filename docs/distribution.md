@@ -9,7 +9,8 @@ jj git push --tag v0.4.0
 
 | Platform | Package | Signed? | First start |
 |---|---|---|---|
-| Linux | `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon) | – | – |
+| Debian 12+, Ubuntu 22.04+ | `claude-science-launcher_…_amd64.deb` | – | – |
+| Linux (other) | `…-linux-x86_64.tar.gz` (binary, `.desktop`, icon; glibc 2.35+) | – | – |
 | NixOS / Nix | `nix run github:<owner>/claude-science-launcher` or a flake input | – | – |
 | macOS (Apple silicon) | `…-macos-universal.dmg` | ad-hoc only | Gatekeeper blocks it (see below) |
 | macOS with Nix | flake (`aarch64-darwin`) | – | no quarantine, starts normally |

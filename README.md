@@ -51,6 +51,20 @@ Claude Science currently expects the local app and sandbox ports to match the re
 
 Do not use ephemeral local ports for Claude Science.
 
+### Install on Debian and Ubuntu
+
+Each release has a package for Debian 12 and later and Ubuntu 22.04 and later (x86_64). `apt`
+installs the libraries it needs; the launcher then appears in the applications menu:
+
+```bash
+sudo apt install ./claude-science-launcher_<version>_amd64.deb
+sudo apt remove claude-science-launcher        # to remove it
+```
+
+The launcher tells you when a new version is out; install the new package the same way. The
+`.tar.gz` holds the same binary for other distributions. On GNOME the tray icon needs the
+AppIndicator extension (`gnome-shell-extension-appindicator`; Ubuntu has it built in).
+
 ### Build on Debian 12
 
 The native eframe stack has Linux development dependencies. Current eframe documentation lists:
@@ -112,6 +126,7 @@ and get the exit code, use `start /wait claude-science-launcher.exe list` in `cm
 ci/local-ci.sh            # Linux (fmt, clippy, test, release) + Windows cross build
 ci/local-ci.sh windows    # only x86_64-pc-windows-gnu: clippy, test build, release build
 ci/local-ci.sh gui        # GUI smoke test on Xvfb: screenshots of Overview and Logs
+ci/local-ci.sh deb        # .deb: install, start and remove on Debian 12/13, Ubuntu 22.04/24.04
 ```
 
 The Windows job uses MinGW (`x86_64-pc-windows-gnu`); GitHub CI ships the MSVC build, and tests
