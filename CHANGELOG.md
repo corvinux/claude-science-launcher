@@ -9,6 +9,15 @@ bugs.
 
 ## [Unreleased]
 
+### Fixed
+
+- On a server where the home folder is reached through a symbolic link (for example `/users`
+  pointing to `/DATA/users`), the Claude Science that the first-run setup installed could not
+  build its Python and R environments or start its tools: the sandbox cannot follow the link.
+  The setup now uses the real path of the home folder and sets `HOME` to it in the
+  `claude-science.service` it creates. A service created by an older launcher is used as it
+  is; add `Environment=HOME=<real home path>` to it, or delete it and run the setup again.
+
 ## [0.6.1] - 2026-12-02
 
 ### Fixed

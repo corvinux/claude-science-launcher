@@ -48,7 +48,10 @@ struct Facts {
     listening: Option<Vec<u16>>,
 }
 
-const FACTS_SCRIPT: &str = "echo uid $(id -u); echo home \"$HOME\"; \
+/// `home` is the physical path: when the home folder is reached through a symbolic link
+/// (e.g. `/users` -> `/DATA/users`), the Claude Science sandbox cannot follow the link.
+const FACTS_SCRIPT: &str = "echo uid $(id -u); \
+    echo home \"$(cd \"$HOME\" 2>/dev/null && pwd -P || printf '%s' \"$HOME\")\"; \
     command -v bash >/dev/null 2>&1 && echo has bash; \
     { command -v curl || command -v wget; } >/dev/null 2>&1 && echo has downloader; \
     command -v systemctl >/dev/null 2>&1 && echo has systemctl; \
@@ -115,13 +118,21 @@ fn unit_quote(path: &str) -> Result<String, SetupError> {
     Ok(format!("\"{path}\""))
 }
 
-fn unit_file(program: &str, data_dir: &str, ports: (u16, u16)) -> Result<String, SetupError> {
+/// `home` is the account's physical home path; setting it keeps the sandbox from meeting a
+/// home folder that is reached through a symbolic link.
+fn unit_file(
+    program: &str,
+    data_dir: &str,
+    home: &str,
+    ports: (u16, u16),
+) -> Result<String, SetupError> {
     Ok(format!(
         "[Unit]\n\
          Description=Claude Science (set up by Claude Science Launcher)\n\
          \n\
          [Service]\n\
          Type=simple\n\
+         Environment={}\n\
          ExecStart={} serve --no-browser --data-dir {} --port {} --sandbox-port {}\n\
          Restart=always\n\
          RestartSec=5\n\
@@ -129,6 +140,7 @@ fn unit_file(program: &str, data_dir: &str, ports: (u16, u16)) -> Result<String,
          \n\
          [Install]\n\
          WantedBy=default.target\n",
+        unit_quote(&format!("HOME={home}"))?,
         unit_quote(program)?,
         unit_quote(data_dir)?,
         ports.0,
@@ -208,7 +220,7 @@ pub(super) async fn install_and_start(
         {
             return Err(SetupError::PortBusy { port: busy }.into());
         }
-        write_unit(session, &unit_file(&program, &data_dir, ports)?).await?;
+        write_unit(session, &unit_file(&program, &data_dir, &home, ports)?).await?;
         eprintln!(
             "Created {UNIT} on ports {}/{} (from your account number)",
             ports.0, ports.1
@@ -371,6 +383,27 @@ mod tests {
         assert!(facts.uid.is_some() && facts.home.is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_facts_script_reports_the_physical_home() {
+        let dir = std::env::temp_dir().join(format!("csl-home-{}", std::process::id()));
+        let real = dir.join("real");
+        let link = dir.join("link");
+        std::fs::create_dir_all(&real).unwrap();
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(FACTS_SCRIPT)
+            .env("HOME", &link)
+            .output()
+            .unwrap();
+        let facts = parse_facts(&String::from_utf8_lossy(&out.stdout));
+        let expected = real.canonicalize().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(facts.home.as_deref(), expected.to_str());
+    }
+
     #[test]
     fn home_paths_are_resolved() {
         assert_eq!(
@@ -385,16 +418,19 @@ mod tests {
         let unit = unit_file(
             "/home/a b/.local/bin/claude-science",
             "/home/a b/.claude-science",
+            "/home/a b",
             (22_000, 22_001),
         )
         .unwrap();
+        assert!(unit.contains("Environment=\"HOME=/home/a b\"\n"));
         assert!(unit.contains(
             "ExecStart=\"/home/a b/.local/bin/claude-science\" serve --no-browser --data-dir \
              \"/home/a b/.claude-science\" --port 22000 --sandbox-port 22001\n"
         ));
         assert!(unit.contains("WantedBy=default.target"));
-        assert!(unit_file("/home/%u/cs", "/d", (1, 2)).is_err());
-        assert!(unit_file("/home/a\"b", "/d", (1, 2)).is_err());
+        assert!(unit_file("/home/%u/cs", "/d", "/h", (1, 2)).is_err());
+        assert!(unit_file("/home/a\"b", "/d", "/h", (1, 2)).is_err());
+        assert!(unit_file("/p", "/d", "/home/%u", (1, 2)).is_err());
     }
 
     #[test]
