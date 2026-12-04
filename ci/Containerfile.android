@@ -1,0 +1,21 @@
+# Android build (preview): Rust + Android SDK/NDK + a JDK for the small Java part (android/build.sh).
+ARG RUST_IMAGE=docker.io/library/rust:1.100-bookworm
+FROM ${RUST_IMAGE}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends openjdk-17-jdk-headless unzip \
+ && rm -rf /var/lib/apt/lists/*
+
+ENV ANDROID_HOME=/opt/android
+ENV ANDROID_NDK_ROOT=/opt/android/ndk/29.0.14206865
+ENV PATH="${PATH}:/opt/android/cmdline-tools/bin:/opt/android/build-tools/36.0.0"
+
+RUN mkdir -p /opt/android \
+ && curl -fsSLo /tmp/clt.zip https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip \
+ && unzip -q -d /opt/android /tmp/clt.zip && rm /tmp/clt.zip \
+ && yes | sdkmanager --sdk_root=/opt/android --licenses >/dev/null \
+ && sdkmanager --sdk_root=/opt/android --install "build-tools;36.0.0" "ndk;29.0.14206865" "platforms;android-35" >/dev/null
+
+RUN rustup target add aarch64-linux-android
+
+WORKDIR /src

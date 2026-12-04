@@ -24,6 +24,12 @@ pub struct BrowserSession {
 
 impl BrowserSession {
     pub fn new(mode: BrowserMode, preferred_executable: Option<PathBuf>) -> Self {
+        // Android cannot start or own another app's process: always hand the URL to the system.
+        let mode = if cfg!(target_os = "android") {
+            BrowserMode::Default
+        } else {
+            mode
+        };
         Self {
             mode,
             preferred_executable,

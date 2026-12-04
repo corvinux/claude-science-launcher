@@ -6,11 +6,12 @@ use crate::config::Target;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 
 impl GuiApp {
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui) {
+    /// The bar above the pages; `compact` (a narrow screen) leaves out the name and Usage.
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, compact: bool) {
         Frame::NONE
-            .inner_margin(Margin::symmetric(18, 8))
+            .inner_margin(Margin::symmetric(if compact { 4 } else { 18 }, 8))
             .show(ui, |ui| {
-                ui.set_min_height(58.0);
+                ui.set_min_height(if compact { 44.0 } else { 58.0 });
                 ui.horizontal(|ui| {
                     let p = palette(ui.ctx());
                     Frame::NONE
@@ -22,11 +23,13 @@ impl GuiApp {
                             ui.label(RichText::new("⚗").size(21.0).color(p.on_accent));
                         });
                     ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("Claude Science Launcher").size(16.0).strong());
-                        ui.label(RichText::new(format!("v{VERSION}")).size(9.5).weak());
-                    });
-                    ui.add_space(16.0);
+                    if !compact {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("Claude Science Launcher").size(16.0).strong());
+                            ui.label(RichText::new(format!("v{VERSION}")).size(9.5).weak());
+                        });
+                        ui.add_space(16.0);
+                    }
                     let state_text = match self.session.state {
                         ConnectionState::Connected => "Connected",
                         ConnectionState::Connecting => "Connecting…",
@@ -58,15 +61,17 @@ impl GuiApp {
                             );
                         });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let usage = ui
-                            .add(
-                                egui::Button::new(RichText::new("Usage").size(10.5))
-                                    .min_size(egui::vec2(52.0, 30.0))
-                                    .stroke(Stroke::NONE),
-                            )
-                            .on_hover_text("Open plan usage limits on claude.ai");
-                        if usage.clicked() {
-                            self.open_usage_page();
+                        if !compact {
+                            let usage = ui
+                                .add(
+                                    egui::Button::new(RichText::new("Usage").size(10.5))
+                                        .min_size(egui::vec2(52.0, 30.0))
+                                        .stroke(Stroke::NONE),
+                                )
+                                .on_hover_text("Open plan usage limits on claude.ai");
+                            if usage.clicked() {
+                                self.open_usage_page();
+                            }
                         }
 
                         if self.tray.is_some() {
@@ -223,6 +228,41 @@ impl GuiApp {
                 .clicked()
             {
                 self.show_settings = true;
+            }
+        });
+    }
+
+    /// The compact layout's navigation: the target (when there are several) and the pages.
+    pub(super) fn tab_row(&mut self, ui: &mut egui::Ui) {
+        if self.config.targets.len() > 1 {
+            let current = self.selected_target_name();
+            let mut selected = self.selected_target;
+            egui::ComboBox::from_id_salt("target")
+                .selected_text(current)
+                .width(ui.available_width())
+                .show_ui(ui, |ui| {
+                    for (idx, target) in self.config.targets.iter().enumerate() {
+                        ui.selectable_value(&mut selected, idx, &target.name);
+                    }
+                });
+            if selected != self.selected_target {
+                if self.session.state == ConnectionState::Connected {
+                    self.disconnect();
+                }
+                self.selected_target = selected;
+                self.tab = Tab::Overview;
+            }
+            ui.add_space(4.0);
+        }
+        let tabs = [
+            (Tab::Overview, "Overview"),
+            (Tab::Configuration, "Config"),
+            (Tab::Diagnostics, "Diagnose"),
+            (Tab::Logs, "Logs"),
+        ];
+        ui.columns(tabs.len(), |columns| {
+            for (column, (tab, text)) in columns.iter_mut().zip(tabs) {
+                self.sidebar_tab(column, tab, text);
             }
         });
     }

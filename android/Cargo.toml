@@ -1,0 +1,63 @@
+# Android preview build: the same source tree (../src) packaged as an APK by android/build.sh.
+#
+# A separate package so the desktop build is unaffected: Android needs a cdylib with
+# `android_main`, the glow renderer and NativeActivity, and has no tray, notifications,
+# clipboard or file dialogs. The worker (`url`, `setup`) is the same program built as an
+# executable and shipped as lib/arm64-v8a/libcslworker.so. The manifest is AndroidManifest.xml.
+[package]
+name = "claude-science-launcher"
+version = "0.7.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "claude_science_launcher"
+path = "../src/main.rs"
+crate-type = ["cdylib"]
+
+[[bin]]
+name = "claude-science-launcher"
+path = "../src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "system_fonts", "glow", "persistence", "android-native-activity"] }
+winit = "0.30.13"
+android_logger = "0.15"
+# Starts and stops the foreground service (java/…/TunnelService.java); the version android-activity uses.
+jni = "0.22.4"
+log = "0.4"
+anyhow = "1"
+thiserror = "2"
+clap = { version = "4.5", features = ["derive", "env"] }
+dirs = "7"
+getifaddrs = "0.6.2"
+ipnet = "2.12.2"
+rpassword = "7.5"
+russh = { version = "0.63.3", default-features = false, features = ["ring"] }
+serde = { version = "1", features = ["derive"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "io-std", "signal", "time"] }
+toml = "1.1.6"
+url = "2"
+webbrowser = "1.2.4"
+libc = "0.2.189"
+hyper = { version = "1", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
+http-body-util = "0.1"
+serde_json = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+zeroize = "1"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
+semver = "1"
+getrandom = { version = "0.3", features = ["std"] }
+sha2 = "0.11"
+# Desktop-only crates, replaced by small stand-ins (android/shims) so the shared code compiles.
+rfd = { path = "shims/rfd" }
+arboard = { path = "shims/arboard" }
+notify-rust = { path = "shims/notify-rust" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

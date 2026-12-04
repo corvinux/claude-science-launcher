@@ -1,7 +1,7 @@
 //! Log views: filtering, redaction, copy/export and the log feed widget.
 
-use super::GuiApp;
 use super::theme::{Palette, palette};
+use super::{GuiApp, is_compact};
 use anyhow::Context;
 use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -157,101 +157,25 @@ impl GuiApp {
             .corner_radius(CornerRadius::same(12))
             .inner_margin(Margin::same(12))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for view in LogView::all() {
-                        let selected = self.log_view == view;
-                        let count = self
-                            .session
-                            .logs
-                            .iter()
-                            .filter(|line| log_view_matches(view, line))
-                            .count();
-                        let title = format!("{}  {}", view.label(), count);
-                        let button = egui::Button::new(
-                            RichText::new(title).size(10.5).strong().color(if selected {
-                                strong
-                            } else {
-                                weak
-                            }),
-                        )
-                        .fill(if selected {
-                            palette(ui.ctx()).accent_fill
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .stroke(if selected {
-                            Stroke::new(1.0, palette(ui.ctx()).accent_stroke)
-                        } else {
-                            Stroke::NONE
-                        })
-                        .corner_radius(CornerRadius::same(7));
-                        if ui.add(button).clicked() {
-                            self.log_view = view;
-                        }
-                    }
-
-                    ui.add_space(8.0);
-                    let search_width = (ui.available_width() * 0.28).clamp(180.0, 300.0);
-                    ui.add_sized(
-                        [search_width, 28.0],
-                        egui::TextEdit::singleline(&mut self.log_filter)
-                            .hint_text("Search logs…")
-                            .desired_width(search_width),
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let export = ui
-                            .add(
-                                egui::Button::new(RichText::new("⇩ Export").size(10.5))
-                                    .min_size(egui::vec2(70.0, 28.0)),
-                            )
-                            .on_hover_text("Choose where to save the current log view");
-                        if export.clicked() {
-                            self.export_logs();
-                        }
-
-                        let copy = ui
-                            .add(
-                                egui::Button::new(RichText::new("▣ Copy").size(10.5))
-                                    .min_size(egui::vec2(64.0, 28.0)),
-                            )
-                            .on_hover_text("Copy the current log view to the clipboard");
-                        if copy.clicked() {
-                            self.copy_logs();
-                        }
-
-                        let clear = ui
-                            .add(
-                                egui::Button::new(RichText::new("⌫ Clear").size(10.5))
-                                    .min_size(egui::vec2(64.0, 28.0)),
-                            )
-                            .on_hover_text("Clear all launcher activity");
-                        if clear.clicked() {
-                            self.session.logs.clear();
-                        }
-
-                        let auto = ui.add(
-                            egui::Button::new(
-                                RichText::new(if self.auto_scroll_logs {
-                                    "● Auto-scroll"
-                                } else {
-                                    "○ Auto-scroll"
-                                })
-                                .size(10.5),
-                            )
-                            .min_size(egui::vec2(96.0, 28.0))
-                            .fill(if self.auto_scroll_logs {
-                                palette(ui.ctx()).accent_fill
-                            } else {
-                                Color32::TRANSPARENT
-                            })
-                            .stroke(Stroke::NONE),
-                        );
-                        if auto.clicked() {
-                            self.auto_scroll_logs = !self.auto_scroll_logs;
-                        }
+                // A phone has no room for one row: views first, then search and actions.
+                if is_compact(ui.ctx()) {
+                    ui.horizontal(|ui| self.log_view_tabs(ui, strong, weak));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        self.log_search(ui, ui.available_width().min(160.0));
+                        self.log_actions(ui);
                     });
-                });
+                } else {
+                    ui.horizontal(|ui| {
+                        self.log_view_tabs(ui, strong, weak);
+                        ui.add_space(8.0);
+                        let search_width = (ui.available_width() * 0.28).clamp(180.0, 300.0);
+                        self.log_search(ui, search_width);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            self.log_actions(ui);
+                        });
+                    });
+                }
 
                 ui.add_space(8.0);
                 ui.separator();
@@ -286,7 +210,108 @@ impl GuiApp {
                 }
             });
     }
+    fn log_view_tabs(&mut self, ui: &mut egui::Ui, strong: Color32, weak: Color32) {
+        for view in LogView::all() {
+            let selected = self.log_view == view;
+            let count = self
+                .session
+                .logs
+                .iter()
+                .filter(|line| log_view_matches(view, line))
+                .count();
+            let title = format!("{}  {}", view.label(), count);
+            let button =
+                egui::Button::new(RichText::new(title).size(10.5).strong().color(if selected {
+                    strong
+                } else {
+                    weak
+                }))
+                .fill(if selected {
+                    palette(ui.ctx()).accent_fill
+                } else {
+                    Color32::TRANSPARENT
+                })
+                .stroke(if selected {
+                    Stroke::new(1.0, palette(ui.ctx()).accent_stroke)
+                } else {
+                    Stroke::NONE
+                })
+                .corner_radius(CornerRadius::same(7));
+            if ui.add(button).clicked() {
+                self.log_view = view;
+            }
+        }
+    }
+
+    fn log_search(&mut self, ui: &mut egui::Ui, width: f32) {
+        ui.add_sized(
+            [width, 28.0],
+            egui::TextEdit::singleline(&mut self.log_filter)
+                .hint_text("Search logs…")
+                .desired_width(width),
+        );
+    }
+
+    /// Export, Copy, Clear and Auto-scroll (in this order, for a right-to-left layout).
+    fn log_actions(&mut self, ui: &mut egui::Ui) {
+        // Android has no clipboard or file dialog in the preview (see android/shims).
+        if HAS_CLIPBOARD_AND_FILES {
+            let export = ui
+                .add(
+                    egui::Button::new(RichText::new("⇩ Export").size(10.5))
+                        .min_size(egui::vec2(70.0, 28.0)),
+                )
+                .on_hover_text("Choose where to save the current log view");
+            if export.clicked() {
+                self.export_logs();
+            }
+
+            let copy = ui
+                .add(
+                    egui::Button::new(RichText::new("▣ Copy").size(10.5))
+                        .min_size(egui::vec2(64.0, 28.0)),
+                )
+                .on_hover_text("Copy the current log view to the clipboard");
+            if copy.clicked() {
+                self.copy_logs();
+            }
+        }
+
+        let clear = ui
+            .add(
+                egui::Button::new(RichText::new("⌫ Clear").size(10.5))
+                    .min_size(egui::vec2(64.0, 28.0)),
+            )
+            .on_hover_text("Clear all launcher activity");
+        if clear.clicked() {
+            self.session.logs.clear();
+        }
+
+        let auto = ui.add(
+            egui::Button::new(
+                RichText::new(if self.auto_scroll_logs {
+                    "● Auto-scroll"
+                } else {
+                    "○ Auto-scroll"
+                })
+                .size(10.5),
+            )
+            .min_size(egui::vec2(96.0, 28.0))
+            .fill(if self.auto_scroll_logs {
+                palette(ui.ctx()).accent_fill
+            } else {
+                Color32::TRANSPARENT
+            })
+            .stroke(Stroke::NONE),
+        );
+        if auto.clicked() {
+            self.auto_scroll_logs = !self.auto_scroll_logs;
+        }
+    }
 }
+
+/// Copy and Export need the clipboard and a file dialog, which the Android preview lacks.
+const HAS_CLIPBOARD_AND_FILES: bool = !cfg!(target_os = "android");
 
 pub(super) fn redact_sensitive_log(line: &str) -> String {
     if line.contains("Target ") && line.contains("jump via ") {

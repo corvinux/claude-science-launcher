@@ -12,7 +12,7 @@ mod install;
 
 pub use install::OFFICIAL_INSTALLER;
 
-use crate::config::{expand_home, resolve_identity_file, resolve_known_hosts};
+use crate::config::{JumpHost, expand_home, resolve_identity_file, resolve_known_hosts};
 use crate::error::ErrorKind;
 use crate::prompt::Prompter;
 use crate::shell_quote;
@@ -80,6 +80,8 @@ pub enum SetupError {
          that your home directory is not writable by others)"
     )]
     KeyNotAccepted(#[source] Box<ssh::SshError>),
+    #[error("a jump server needs a key: choose \"Password, once\" or \"My SSH key\" to sign in")]
+    JumpWithPassword,
     #[error("the server lacks {tools}; ask its administrator to install them")]
     MissingTools { tools: String },
     #[error("installing Claude Science failed:\n{detail}")]
@@ -107,7 +109,8 @@ impl SetupError {
         match self {
             Self::ReadDefaults { .. }
             | Self::ParseDefaults { .. }
-            | Self::UnsupportedPath { .. } => ErrorKind::Config,
+            | Self::UnsupportedPath { .. }
+            | Self::JumpWithPassword => ErrorKind::Config,
             Self::WriteKey { .. } | Self::CreateKey(_) | Self::Random(_) | Self::LoadKey { .. } => {
                 ErrorKind::Identity
             }
@@ -129,6 +132,10 @@ impl SetupError {
 #[serde(default, deny_unknown_fields)]
 pub struct SetupDefaults {
     pub host: Option<String>,
+    /// The user name on the server, for a personal build (by default the local user name).
+    pub user: Option<String>,
+    /// A jump server, `user@host` or `user@host:port`.
+    pub jump_server: Option<String>,
     pub ssh_port: Option<u16>,
     pub sign_in: Option<SignIn>,
     pub claude_science: Option<String>,
@@ -187,27 +194,41 @@ pub struct SetupRequest {
     /// Installer URL when Claude Science may be installed and started if it is missing or
     /// not running; `None` only looks for it.
     pub install: Option<String>,
+    /// Connect through this jump server; it signs in like the target (password once, then
+    /// the launcher key; or the same SSH key).
+    pub jump: Option<JumpHost>,
 }
 
 /// Runs the setup and returns what it found.
 pub async fn run(request: &SetupRequest, prompter: &Prompter) -> anyhow::Result<SetupReport> {
     let known_hosts = resolve_known_hosts(None)?;
-    let identity = match request.sign_in {
+    let (identity, jump_identity) = match request.sign_in {
         SignIn::Key => {
             let path = resolve_identity_file(request.identity_file.as_deref())?;
-            ssh::prepare_identity(&path, prompter).await?
+            let identity = ssh::prepare_identity(&path, prompter).await?;
+            let jump_identity = match (&request.jump, &identity) {
+                (None, _) => None,
+                (Some(_), Identity::Key(key)) => Some(Identity::Key(key.clone())),
+                // An agent connection cannot be shared; asking the agent again needs no prompt.
+                (Some(_), _) => Some(ssh::prepare_identity(&path, prompter).await?),
+            };
+            (identity, jump_identity)
         }
-        SignIn::PasswordThenKey | SignIn::Password => Identity::Password,
+        SignIn::PasswordThenKey => (
+            Identity::Password,
+            request.jump.as_ref().map(|_| Identity::Password),
+        ),
+        SignIn::Password if request.jump.is_some() => {
+            return Err(SetupError::JumpWithPassword.into());
+        }
+        SignIn::Password => (Identity::Password, None),
     };
-    let endpoint = |identity| SshEndpoint {
-        host: &request.host,
-        port: request.ssh_port,
-        user: &request.user,
-        known_hosts: known_hosts.clone(),
-        identity,
-        prompter: prompter.clone(),
+    let hops = Hops {
+        request,
+        known_hosts: &known_hosts,
+        prompter,
     };
-    let mut connection = ssh::connect_direct(endpoint(identity)).await?;
+    let mut connection = hops.connect(identity, jump_identity).await?;
     eprintln!("Signed in to {}", request.host);
 
     let mut report = probe(&connection.session, request).await?;
@@ -221,9 +242,22 @@ pub async fn run(request: &SetupRequest, prompter: &Prompter) -> anyhow::Result<
             .to_openssh()
             .map_err(SetupError::CreateKey)?;
         install_key(&connection.session, &line).await?;
+        eprintln!("Added the launcher key to ~/.ssh/authorized_keys on the server");
+        if let Some(jump) = connection.jump_session() {
+            install_key(jump, &line).await?;
+            eprintln!("Added the launcher key to ~/.ssh/authorized_keys on the jump server");
+        }
         ssh::disconnect(&connection.session).await;
+        if let Some(jump) = connection.jump_session() {
+            ssh::disconnect(jump).await;
+        }
         // Prove the key works before the configuration starts relying on it.
-        connection = ssh::connect_direct(endpoint(Identity::Key(Box::new(key))))
+        let jump_key = request
+            .jump
+            .as_ref()
+            .map(|_| Identity::Key(Box::new(key.clone())));
+        connection = hops
+            .connect(Identity::Key(Box::new(key)), jump_key)
             .await
             .map_err(|err| SetupError::KeyNotAccepted(Box::new(err)))?;
         eprintln!("The launcher key works; the password is not needed any more");
@@ -257,6 +291,39 @@ pub async fn run(request: &SetupRequest, prompter: &Prompter) -> anyhow::Result<
     }
     ssh::disconnect(&connection.session).await;
     Ok(report)
+}
+
+/// How the setup reaches the server: directly, or through the request's jump server.
+struct Hops<'a> {
+    request: &'a SetupRequest,
+    known_hosts: &'a Path,
+    prompter: &'a Prompter,
+}
+
+impl Hops<'_> {
+    async fn connect(
+        &self,
+        identity: Identity,
+        jump_identity: Option<Identity>,
+    ) -> Result<ssh::Connection, ssh::SshError> {
+        let endpoint = |host, port, user, identity| SshEndpoint {
+            host,
+            port,
+            user,
+            known_hosts: self.known_hosts.to_owned(),
+            identity,
+            prompter: self.prompter.clone(),
+        };
+        let request = self.request;
+        let target = endpoint(&request.host, request.ssh_port, &request.user, identity);
+        match (&request.jump, jump_identity) {
+            (Some(jump), Some(jump_identity)) => {
+                let jump = endpoint(&jump.host, jump.ssh_port, &jump.user, jump_identity);
+                ssh::connect_via_jump(jump, target).await
+            }
+            _ => ssh::connect_direct(target).await,
+        }
+    }
 }
 
 /// Prints the report line for the GUI.
@@ -397,7 +464,6 @@ async fn install_key(
         }
         .into());
     }
-    eprintln!("Added the launcher key to ~/.ssh/authorized_keys on the server");
     Ok(())
 }
 
@@ -452,6 +518,7 @@ mod tests {
             ],
             data_dir: vec!["~/.claude-science".to_owned()],
             install: None,
+            jump: None,
         }
     }
 

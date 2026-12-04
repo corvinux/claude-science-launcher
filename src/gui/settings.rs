@@ -22,7 +22,8 @@ impl GuiApp {
         let response = egui::Modal::new(egui::Id::unique("settings-dialog"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(WIDTH);
+                // Narrower than WIDTH on a phone: the frame's margins and some air must fit.
+                ui.set_width(WIDTH.min(ctx.content_rect().width() - 60.0));
                 let mut close = false;
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Settings").size(16.0).strong());
@@ -162,7 +163,7 @@ impl GuiApp {
         let mut choice = self.prefs.browser_mode;
         ui.add_enabled_ui(idle, |ui| {
             egui::ComboBox::from_id_salt("browser-mode")
-                .width(WIDTH - 20.0)
+                .width(ui.available_width() - 20.0)
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     for (mode, label) in options {

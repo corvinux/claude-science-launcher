@@ -1,0 +1,6 @@
+[package]
+name = "rfd"
+version = "0.18.0"
+edition = "2024"
+publish = false
+description = "Android stand-in for rfd: no native file dialogs, every dialog is cancelled."

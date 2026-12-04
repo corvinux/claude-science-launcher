@@ -29,6 +29,10 @@ optional; `{user}` in a path is the user name typed in the form:
 ```toml
 host = "server.example.org"
 ssh_port = 22
+# A jump server the setup connects through (user@host or user@host:port)
+# jump_server = "admin@gateway.example.org"
+# The user name on the server; only for a personal build (the form otherwise starts with the local one)
+# user = "alice"
 # "password-then-key" (password once; the launcher installs its own key), "key" or "password"
 sign_in = "password-then-key"
 claude_science = "/srv/users/{user}/.local/bin/claude-science"
@@ -43,6 +47,10 @@ The setup still checks these paths on the server (falling back to `~/.local/bin/
 and `~/.claude-science`) and takes the port from `claude-science status` when Claude Science is
 running, so per-user ports need no preset. When it installs Claude Science, the port pair comes
 from the account's UID (see the README), not from `remote_app_port`.
+
+The Android preview has no folder the user could put this file in, so the defaults are built into
+the APK: `CSL_SETUP_DEFAULTS=path/to/org.toml android/build.sh` produces
+`…-android-arm64-org.apk`, which writes them next to its `config.toml` on every start.
 
 For the server: the installation runs entirely in the user's account. Install `bubblewrap`
 (0.8 or newer) and `socat` once for the Claude Science sandbox; on Debian 12 these are

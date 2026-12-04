@@ -27,6 +27,8 @@ pub enum ConfigError {
     DuplicateName { kind: &'static str, name: String },
     #[error("server name and host must not be empty")]
     EmptyServer,
+    #[error("write the jump server as user@host or user@host:port (got \"{value}\")")]
+    InvalidJumpHost { value: String },
     #[error("server {server} has invalid ssh_port=0")]
     ZeroSshPort { server: String },
     #[error("route name must not be empty")]
@@ -154,7 +156,7 @@ impl Default for BrowserConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Server {
     pub name: String,
     pub host: String,
@@ -168,7 +170,7 @@ pub struct Server {
     pub known_hosts: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Route {
     pub name: String,
     #[serde(rename = "type")]
@@ -258,6 +260,54 @@ pub struct SimpleSetup {
     /// Remote paths; a leading `~/` means the remote user's home.
     pub claude_science: String,
     pub data_dir: String,
+    /// Connect through this jump server; it signs in with the same key as the target.
+    pub jump: Option<JumpHost>,
+}
+
+/// A jump server written as `user@host` or `user@host:port`, as the first-run setup takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpHost {
+    pub user: String,
+    pub host: String,
+    pub ssh_port: u16,
+}
+
+impl std::str::FromStr for JumpHost {
+    type Err = ConfigError;
+
+    fn from_str(text: &str) -> Result<Self> {
+        let invalid = || ConfigError::InvalidJumpHost {
+            value: text.to_owned(),
+        };
+        let (user, address) = text.trim().split_once('@').ok_or_else(invalid)?;
+        // A bare IPv6 address has colons of its own; only `host:port` with one colon has a port.
+        let (host, ssh_port) = match address.split_once(':') {
+            Some((host, port)) if !port.contains(':') => {
+                let port = port.parse().ok().filter(|port| *port != 0);
+                (host, port.ok_or_else(invalid)?)
+            }
+            _ => (address, default_ssh_port()),
+        };
+        let valid = |part: &str| !part.is_empty() && !part.contains(char::is_whitespace);
+        if !valid(user) || !valid(host) || host.contains('@') {
+            return Err(invalid());
+        }
+        Ok(Self {
+            user: user.to_owned(),
+            host: host.to_owned(),
+            ssh_port,
+        })
+    }
+}
+
+impl std::fmt::Display for JumpHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}@{}", self.user, self.host)?;
+        if self.ssh_port != default_ssh_port() {
+            write!(f, ":{}", self.ssh_port)?;
+        }
+        Ok(())
+    }
 }
 
 impl SimpleSetup {
@@ -273,12 +323,17 @@ impl SimpleSetup {
             remote_sandbox_port: 8101,
             claude_science: "~/.local/bin/claude-science".to_owned(),
             data_dir: "~/.claude-science".to_owned(),
+            jump: None,
         }
     }
 }
 
+/// Name of the jump server in a configuration written by the first-run setup.
+const JUMP_SERVER_NAME: &str = "jump-server";
+
 impl Config {
-    /// A validated configuration with one direct target, as created by the first-run setup.
+    /// A validated configuration with one target, as created by the first-run setup: direct,
+    /// or through a jump server that signs in with the target's key.
     pub fn simple(setup: &SimpleSetup) -> Result<Self> {
         let host = setup.host.trim();
         let user = setup.user.trim();
@@ -290,11 +345,35 @@ impl Config {
             identity_file: None,
             known_hosts: None,
         };
+        let route = match &setup.jump {
+            None => Route {
+                name: "direct".to_owned(),
+                kind: RouteType::Direct,
+                jump_server: None,
+                direct_cidrs: Vec::new(),
+                fallback: None,
+            },
+            Some(_) => Route {
+                name: "jump".to_owned(),
+                kind: RouteType::Jump,
+                jump_server: Some(JUMP_SERVER_NAME.to_owned()),
+                direct_cidrs: Vec::new(),
+                fallback: None,
+            },
+        };
+        let jump_server = setup.jump.as_ref().map(|jump| Server {
+            name: JUMP_SERVER_NAME.to_owned(),
+            host: jump.host.clone(),
+            ssh_port: jump.ssh_port,
+            user: Some(jump.user.clone()),
+            identity_file: setup.identity_file.clone(),
+            known_hosts: None,
+        });
         let target = Target {
             name: format!("{user}@{host}"),
             server: host.to_owned(),
             user: user.to_owned(),
-            route: "direct".to_owned(),
+            route: route.name.clone(),
             remote_app_port: setup.remote_app_port,
             remote_sandbox_port: setup.remote_sandbox_port,
             local_app_port: 0,
@@ -308,18 +387,81 @@ impl Config {
         let config = Self {
             default_target: Some(target.name.clone()),
             browser: BrowserConfig::default(),
-            servers: vec![server],
-            routes: vec![Route {
-                name: "direct".to_owned(),
-                kind: RouteType::Direct,
-                jump_server: None,
-                direct_cidrs: Vec::new(),
-                fallback: None,
-            }],
+            servers: std::iter::once(server).chain(jump_server).collect(),
+            routes: vec![route],
             targets: vec![target],
         };
         config.validate()?;
         Ok(config)
+    }
+
+    /// Adds the targets of `other` (a setup's [`Config::simple`]) with their servers and routes,
+    /// keeping everything already here; returns the name of the last target added.
+    ///
+    /// A server or route equal to one already here (apart from its name) is reused; one whose
+    /// name is taken by a different one is renamed (`name-2`, …). A target with a name already
+    /// here replaces that target: setting up the same account again updates it.
+    pub fn merge(&mut self, other: Self) -> Result<String> {
+        let mut server_names = std::collections::HashMap::new();
+        for mut server in other.servers {
+            let old = server.name.clone();
+            let name = if let Some(same) = self
+                .servers
+                .iter()
+                .find(|s| same_but_name(*s, &server, |x: &mut Server| &mut x.name))
+            {
+                same.name.clone()
+            } else {
+                server.name = free_name(&old, |name| self.server_named(name).is_some());
+                self.servers.push(server);
+                self.servers
+                    .last()
+                    .map(|s| s.name.clone())
+                    .unwrap_or_default()
+            };
+            server_names.insert(old, name);
+        }
+        let mut route_names = std::collections::HashMap::new();
+        for mut route in other.routes {
+            let old = route.name.clone();
+            if let Some(jump) = route.jump_server.as_mut()
+                && let Some(name) = server_names.get(jump)
+            {
+                jump.clone_from(name);
+            }
+            let name = if let Some(same) = self
+                .routes
+                .iter()
+                .find(|r| same_but_name(*r, &route, |x: &mut Route| &mut x.name))
+            {
+                same.name.clone()
+            } else {
+                route.name = free_name(&old, |name| self.routes.iter().any(|r| r.name == name));
+                let name = route.name.clone();
+                self.routes.push(route);
+                name
+            };
+            route_names.insert(old, name);
+        }
+        let mut added = None;
+        for mut target in other.targets {
+            if let Some(name) = server_names.get(&target.server) {
+                target.server.clone_from(name);
+            }
+            if let Some(name) = route_names.get(&target.route) {
+                target.route.clone_from(name);
+            }
+            added = Some(target.name.clone());
+            match self.targets.iter_mut().find(|t| t.name == target.name) {
+                Some(existing) => *existing = target,
+                None => self.targets.push(target),
+            }
+        }
+        if self.default_target.is_none() {
+            self.default_target.clone_from(&added);
+        }
+        self.validate()?;
+        Ok(added.unwrap_or_default())
     }
 
     /// Writes the configuration to `path`, creating its directory. An existing file is kept
@@ -587,6 +729,29 @@ fn parse_route_cidrs(route: &Route) -> Result<Vec<IpNet>> {
         .collect()
 }
 
+/// Whether `a` and `b` are equal apart from the field `name` picks out.
+fn same_but_name<T: Clone + PartialEq>(a: &T, b: &T, name: impl Fn(&mut T) -> &mut String) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    name(&mut a).clear();
+    name(&mut b).clear();
+    a == b
+}
+
+/// `base`, or `base-2`, `base-3`, … whichever is not `taken`.
+fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let mut n = 2;
+    loop {
+        let name = format!("{base}-{n}");
+        if !taken(&name) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
 pub fn resolve_target<'a>(config: &'a Config, requested: Option<&str>) -> Result<&'a Target> {
     let name = requested
         .or(config.default_target.as_deref())
@@ -844,6 +1009,107 @@ claude_science = "/bin/claude-science"
             resolve_known_hosts(Some(Path::new("~notme/x"))).unwrap(),
             PathBuf::from("~notme/x"),
             "only the current user's ~ is expanded"
+        );
+    }
+
+    #[test]
+    fn jump_hosts_parse_and_print() {
+        let jump: JumpHost = " root@192.0.2.10 ".parse().unwrap();
+        assert_eq!(
+            jump,
+            JumpHost {
+                user: "root".to_owned(),
+                host: "192.0.2.10".to_owned(),
+                ssh_port: 22,
+            }
+        );
+        assert_eq!(jump.to_string(), "root@192.0.2.10");
+        let jump: JumpHost = "gate@bastion.example.org:2222".parse().unwrap();
+        assert_eq!(jump.ssh_port, 2222);
+        assert_eq!(jump.to_string(), "gate@bastion.example.org:2222");
+        let jump: JumpHost = "u@2001:db8::1".parse().unwrap();
+        assert_eq!((jump.host.as_str(), jump.ssh_port), ("2001:db8::1", 22));
+        for bad in [
+            "",
+            "host",
+            "@host",
+            "user@",
+            "user@host:0",
+            "user@host:x",
+            "a b@host",
+            "u@h@x",
+        ] {
+            assert!(bad.parse::<JumpHost>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn adding_a_server_keeps_the_others_and_reuses_equal_parts() {
+        let mut config = Config::simple(&SimpleSetup::new("lab", "alice")).unwrap();
+        let mut second = SimpleSetup::new("compute", "alice");
+        second.remote_app_port = 38006;
+        let added = config.merge(Config::simple(&second).unwrap()).unwrap();
+        assert_eq!(added, "alice@compute");
+        assert_eq!(config.targets.len(), 2);
+        assert_eq!(config.default_target.as_deref(), Some("alice@lab"));
+        // Both go direct: the one "direct" route is shared.
+        assert_eq!(config.routes.len(), 1);
+        let target = resolve_target(&config, Some("alice@compute")).unwrap();
+        assert_eq!(config.server_for(target).unwrap().host, "compute");
+        assert_eq!(target.remote_app_port, 38006);
+
+        // The same account again replaces its target instead of adding one.
+        second.remote_app_port = 38010;
+        config.merge(Config::simple(&second).unwrap()).unwrap();
+        assert_eq!(config.targets.len(), 2);
+        let target = resolve_target(&config, Some("alice@compute")).unwrap();
+        assert_eq!(target.remote_app_port, 38010);
+    }
+
+    #[test]
+    fn adding_a_server_renames_what_clashes() {
+        let mut first = SimpleSetup::new("lab", "alice");
+        first.jump = Some("gate@bastion".parse().unwrap());
+        let mut config = Config::simple(&first).unwrap();
+        let mut second = SimpleSetup::new("compute", "alice");
+        second.jump = Some("gate@other-bastion".parse().unwrap());
+        config.merge(Config::simple(&second).unwrap()).unwrap();
+        // Two different jump servers under the setup's one name: the new one is renamed, and
+        // its route ("jump", also taken by a different route) follows.
+        let target = resolve_target(&config, Some("alice@compute")).unwrap();
+        let route = config.route_for(&target.route).unwrap();
+        assert_eq!(route.name, "jump-2");
+        let jump = config
+            .server_named(route.jump_server.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(jump.name, "jump-server-2");
+        assert_eq!(jump.host, "other-bastion");
+        let first_target = resolve_target(&config, Some("alice@lab")).unwrap();
+        let first_route = config.route_for(&first_target.route).unwrap();
+        assert_eq!(first_route.jump_server.as_deref(), Some("jump-server"));
+    }
+
+    #[test]
+    fn simple_setup_with_a_jump_server_routes_through_it() {
+        let mut setup = SimpleSetup::new("lab.example.org", "alice");
+        setup.identity_file = Some(PathBuf::from("/home/alice/.ssh/id_ed25519_claude_science"));
+        setup.jump = Some("root@192.0.2.10".parse().unwrap());
+        let config = Config::simple(&setup).unwrap();
+        let target = &config.targets[0];
+        assert_eq!(
+            config.resolve_route(target, &[]).unwrap(),
+            ResolvedRoute::Jump {
+                jump_server: JUMP_SERVER_NAME.to_owned()
+            }
+        );
+        let jump = config.server_named(JUMP_SERVER_NAME).unwrap();
+        assert_eq!(
+            (jump.host.as_str(), jump.user.as_deref()),
+            ("192.0.2.10", Some("root"))
+        );
+        assert_eq!(
+            jump.identity_file, setup.identity_file,
+            "same key as the target"
         );
     }
 

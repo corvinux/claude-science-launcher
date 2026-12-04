@@ -233,7 +233,15 @@ impl client::Handler for LauncherHandler {
 
 pub struct Connection {
     pub session: Arc<client::Handle<LauncherHandler>>,
-    _jump_session: Option<Arc<client::Handle<LauncherHandler>>>,
+    /// Kept alive for as long as the target session runs through it.
+    jump_session: Option<Arc<client::Handle<LauncherHandler>>>,
+}
+
+impl Connection {
+    /// The session on the jump server, when the connection goes through one.
+    pub fn jump_session(&self) -> Option<&Arc<client::Handle<LauncherHandler>>> {
+        self.jump_session.as_ref()
+    }
 }
 
 /// How one hop authenticates.
@@ -518,7 +526,7 @@ pub async fn connect_direct(endpoint: SshEndpoint<'_>) -> Result<Connection> {
     let session = authenticate(session, login).await?;
     Ok(Connection {
         session,
-        _jump_session: None,
+        jump_session: None,
     })
 }
 
@@ -562,7 +570,7 @@ pub async fn connect_via_jump(
 
     Ok(Connection {
         session: target,
-        _jump_session: Some(jump),
+        jump_session: Some(jump),
     })
 }
 

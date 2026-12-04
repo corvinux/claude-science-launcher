@@ -11,14 +11,25 @@ use super::session::WorkerLink;
 use super::theme::palette;
 use super::widgets::card;
 use super::worker::{WorkerJob, worker_process};
-use super::{ConnectionState, GuiApp};
-use crate::config::{Auth, Config, SimpleSetup, resolve_identity_file};
+use super::{ConnectionState, GuiApp, Tab};
+use crate::config::{
+    Auth, Config, JumpHost, RouteType, SimpleSetup, Target, resolve_identity_file,
+};
 use crate::error::ErrorKind;
 use crate::setup::{SetupDefaults, SetupReport, SignIn, expand_user};
 use eframe::egui::{self, CornerRadius, Frame, Margin, RichText, Stroke};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+
+/// What the setup form on the Config page does with its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConfigForm {
+    /// "Set up again": the result replaces the configuration.
+    Replace,
+    /// "Add a server": the result joins the targets already configured.
+    Add,
+}
 
 /// The setup form's text fields (strings, so half-typed input survives).
 #[derive(Debug)]
@@ -35,6 +46,8 @@ pub(super) struct SetupForm {
     data_dir: String,
     /// Install and start Claude Science on the server if it is missing or not running.
     install: bool,
+    /// Optional jump server, `user@host[:port]`.
+    jump: String,
     error: Option<String>,
     /// What the running setup worker will be finished with.
     pending: Option<(SimpleSetup, SignIn)>,
@@ -58,11 +71,56 @@ impl SetupForm {
         }
     }
 
+    /// The form for setting `target` up again: its current values, signing in with its key (or
+    /// its password), so only what should change needs typing.
+    pub(super) fn from_target(config: &Config, target: &Target) -> Self {
+        let mut form = Self::default();
+        let server = config.server_for(target).ok();
+        if let Some(server) = server {
+            form.host.clone_from(&server.host);
+            form.ssh_port = server.ssh_port.to_string();
+        }
+        form.user.clone_from(&target.user);
+        form.remote_app_port = target.remote_app_port.to_string();
+        form.remote_sandbox_port = target.remote_sandbox_port.to_string();
+        form.claude_science.clone_from(&target.claude_science);
+        form.data_dir.clone_from(&target.data_dir);
+        form.jump = config
+            .route_for(&target.route)
+            .ok()
+            .filter(|route| route.kind == RouteType::Jump)
+            .and_then(|route| route.jump_server.as_deref())
+            .and_then(|name| config.server_named(name))
+            .map(|jump| {
+                JumpHost {
+                    user: jump.user.clone().unwrap_or_else(|| target.user.clone()),
+                    host: jump.host.clone(),
+                    ssh_port: jump.ssh_port,
+                }
+                .to_string()
+            })
+            .unwrap_or_default();
+        form.sign_in = match target.auth {
+            Auth::Password => SignIn::Password,
+            Auth::Key => SignIn::Key,
+        };
+        if let Some(key) = target
+            .identity_file
+            .as_ref()
+            .or(server.and_then(|server| server.identity_file.as_ref()))
+        {
+            form.key = key.display().to_string();
+        }
+        form
+    }
+
     fn with_defaults(org: &SetupDefaults) -> Self {
         let defaults = SimpleSetup::new("", "");
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_default();
+        let user = org.user.clone().unwrap_or_else(|| {
+            std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_default()
+        });
         Self {
             host: org.host.clone().unwrap_or_default(),
             ssh_port: org.ssh_port.unwrap_or(defaults.ssh_port).to_string(),
@@ -85,6 +143,7 @@ impl SetupForm {
                 .unwrap_or(defaults.claude_science),
             data_dir: org.data_dir.clone().unwrap_or(defaults.data_dir),
             install: org.install_claude_science.unwrap_or(false),
+            jump: org.jump_server.clone().unwrap_or_default(),
             error: None,
             pending: None,
         }
@@ -106,6 +165,15 @@ impl SetupForm {
             return Err("Enter your user name on the server".to_owned());
         }
         let key = self.key.trim();
+        let jump = match self.jump.trim() {
+            "" => None,
+            text => Some(text.parse::<JumpHost>().map_err(|err| err.to_string())?),
+        };
+        if jump.is_some() && self.sign_in == SignIn::Password {
+            return Err(
+                "A jump server needs a key: choose \"Password, once\" or \"My SSH key\"".to_owned(),
+            );
+        }
         Ok(SimpleSetup {
             ssh_port: port(&self.ssh_port, "SSH port")?,
             identity_file: (self.sign_in == SignIn::Key && !key.is_empty())
@@ -118,6 +186,7 @@ impl SetupForm {
             remote_sandbox_port: port(&self.remote_sandbox_port, "Preview port")?,
             claude_science: expand_user(self.claude_science.trim(), user),
             data_dir: expand_user(self.data_dir.trim(), user),
+            jump,
             ..SimpleSetup::new(self.host.trim(), user)
         })
     }
@@ -146,6 +215,9 @@ fn setup_args(setup: &SimpleSetup, sign_in: SignIn, install: bool) -> Vec<OsStri
     }
     if install {
         args.push("--install".into());
+    }
+    if let Some(jump) = &setup.jump {
+        args.extend(["--jump".into(), jump.to_string().into()]);
     }
     for (flag, first, fallback) in [
         (
@@ -234,7 +306,7 @@ impl GuiApp {
             });
     }
 
-    fn setup_card(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn setup_card(&mut self, ui: &mut egui::Ui) {
         let busy = self.session.is_active();
         card(ui, "Set up a connection", |ui| {
             ui.add_enabled_ui(!busy, |ui| {
@@ -277,12 +349,16 @@ impl GuiApp {
                         if form.sign_in == SignIn::Key {
                             ui.label("SSH key");
                             ui.horizontal(|ui| {
+                                // Leave room for the Browse button on a narrow (phone) screen.
+                                let reserve = if HAS_FILE_DIALOG { 90.0 } else { 0.0 };
                                 ui.add(
                                     egui::TextEdit::singleline(&mut form.key)
                                         .hint_text("~/.ssh/id_ed25519")
-                                        .desired_width(300.0),
+                                        .desired_width(
+                                            (ui.available_width() - reserve).clamp(120.0, 300.0),
+                                        ),
                                 );
-                                if ui.button("Browse…").clicked() {
+                                if HAS_FILE_DIALOG && ui.button("Browse…").clicked() {
                                     let mut dialog =
                                         rfd::FileDialog::new().set_title("Choose your SSH key");
                                     if let Some(ssh_dir) =
@@ -336,14 +412,20 @@ impl GuiApp {
                                     "",
                                 );
                                 field(ui, "Data folder on the server", &mut form.data_dir, "");
+                                field(
+                                    ui,
+                                    "Jump server (optional)",
+                                    &mut form.jump,
+                                    "user@host or user@host:port",
+                                );
                             });
                         ui.label(
                             RichText::new(
                                 "The setup finds Claude Science and its port on the server by \
                                  itself when it runs; these values are the fallback. `~/` is \
-                                 your home folder on the server, {user} your user name. For a \
-                                 route through a jump server, edit config.toml (see \
-                                 config.example.toml).",
+                                 your home folder on the server, {user} your user name. A jump \
+                                 server is signed in to like the server: with \"Password, \
+                                 once\" the launcher key is added there too.",
                             )
                             .small()
                             .weak(),
@@ -404,7 +486,7 @@ impl GuiApp {
                 return;
             }
         };
-        let exe = match std::env::current_exe() {
+        let exe = match crate::worker_executable() {
             Ok(path) => path,
             Err(err) => {
                 self.setup.error = Some(format!("Cannot locate the launcher executable: {err}"));
@@ -437,18 +519,34 @@ impl GuiApp {
                 setup.remote_app_port, setup.remote_sandbox_port
             ));
         }
+        let adding = self.config_form == Some(ConfigForm::Add);
         let result = Config::simple(&setup)
-            .map_err(|err| err.to_string())
             .and_then(|config| {
+                if !adding {
+                    return Ok((config.default_target.clone().unwrap_or_default(), config));
+                }
+                let mut merged = self.config.clone();
+                let name = merged.merge(config)?;
+                Ok((name, merged))
+            })
+            .map_err(|err| err.to_string())
+            .and_then(|(name, config)| {
                 config
                     .save(&self.config_path)
+                    .map(|()| name)
                     .map_err(|err| format!("{:#}", anyhow::Error::new(err)))
             });
         match result {
-            Ok(()) => {
+            Ok(name) => {
                 self.session
                     .log(format!("Saved {}", self.config_path.display()));
                 self.reload_config();
+                self.config_form = None;
+                // Connect to the server just set up, also when it was added next to others.
+                if let Some(index) = self.config.targets.iter().position(|t| t.name == name) {
+                    self.selected_target = index;
+                }
+                self.tab = Tab::Overview;
                 if self.config_error.is_none() {
                     self.start_connection();
                 }
@@ -461,12 +559,15 @@ impl GuiApp {
     }
 }
 
+/// Android has no file dialog (the `rfd` stand-in in android/shims never picks a file).
+const HAS_FILE_DIALOG: bool = !cfg!(target_os = "android");
+
 fn field(ui: &mut egui::Ui, label: &str, value: &mut String, hint: &str) {
     ui.label(label);
     ui.add(
         egui::TextEdit::singleline(value)
             .hint_text(hint)
-            .desired_width(300.0),
+            .desired_width(ui.available_width().min(300.0)),
     );
     ui.end_row();
 }
@@ -520,6 +621,50 @@ mod tests {
                 .any(|w| w == ["--data-dir", "~/.claude-science"])
         );
         assert!(args.iter().any(|a| a == "--install"));
+    }
+
+    #[test]
+    fn a_jump_server_needs_a_key_and_reaches_the_worker() {
+        let mut form = SetupForm {
+            host: "lab".to_owned(),
+            user: "alice".to_owned(),
+            jump: "gate@bastion".to_owned(),
+            sign_in: SignIn::Password,
+            ..SetupForm::default()
+        };
+        assert!(form.to_setup().is_err(), "password every time");
+        form.jump = "bastion".to_owned();
+        form.sign_in = SignIn::PasswordThenKey;
+        assert!(form.to_setup().is_err(), "no user");
+        form.jump = " gate@bastion:2222 ".to_owned();
+        let setup = form.to_setup().unwrap();
+        let args = setup_args(&setup, SignIn::PasswordThenKey, false);
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--jump" && w[1] == "gate@bastion:2222")
+        );
+    }
+
+    #[test]
+    fn setting_up_again_starts_from_the_current_configuration() {
+        let mut setup = SimpleSetup::new("lab", "alice");
+        setup.identity_file = Some(PathBuf::from("/home/alice/.ssh/id_ed25519_claude_science"));
+        setup.jump = Some("gate@bastion:2222".parse().unwrap());
+        setup.remote_app_port = 8110;
+        let config = Config::simple(&setup).unwrap();
+        let target = &config.targets[0];
+        let mut form = SetupForm::from_target(&config, target);
+        assert_eq!(form.host, "lab");
+        assert_eq!(form.user, "alice");
+        assert_eq!(form.jump, "gate@bastion:2222");
+        assert_eq!(form.sign_in, SignIn::Key);
+        assert_eq!(form.key, "/home/alice/.ssh/id_ed25519_claude_science");
+        assert_eq!(form.remote_app_port, "8110");
+        // Another jump server is the one field to change.
+        form.jump = "alice@other-gate".to_owned();
+        let again = form.to_setup().unwrap();
+        assert_eq!(again.jump.unwrap().host, "other-gate");
+        assert_eq!(again.remote_app_port, 8110);
     }
 
     #[test]

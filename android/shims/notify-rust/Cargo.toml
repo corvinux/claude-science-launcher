@@ -1,0 +1,6 @@
+[package]
+name = "notify-rust"
+version = "4.17.0"
+edition = "2024"
+publish = false
+description = "Android stand-in for notify-rust: notifications are not shown."

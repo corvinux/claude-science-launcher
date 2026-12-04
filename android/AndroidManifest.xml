@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- android/build.sh fills in the version; aapt2 links this manifest into the APK. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.corvinux.claude_science_launcher">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- The tunnel service keeps the SSH connection alive while another app (the browser) is in
+         front: without it Android suspends the launcher and the connection drops. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- extractNativeLibs: the worker is run from nativeLibraryDir (libcslworker.so). -->
+    <application
+        android:label="Claude Science Launcher"
+        android:hasCode="true"
+        android:extractNativeLibs="true">
+
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:launchMode="singleTask">
+            <meta-data android:name="android.app.lib_name" android:value="claude_science_launcher" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".TunnelService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the user's SSH tunnel to their Claude Science server open" />
+        </service>
+    </application>
+</manifest>

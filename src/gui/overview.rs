@@ -1,9 +1,10 @@
 //! Overview, Configuration and Diagnostics tabs.
 
 use super::logs::log_feed;
+use super::setup::{ConfigForm, SetupForm};
 use super::theme::palette;
 use super::widgets::{card, connection_step, key_value, status_metric};
-use super::{ConnectionState, GuiApp, Tab, local_app_port_for, local_sandbox_port_for};
+use super::{ConnectionState, GuiApp, Tab, is_compact, local_app_port_for, local_sandbox_port_for};
 use crate::config::{RouteType, Target};
 use eframe::egui::{self, Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke};
 
@@ -76,114 +77,20 @@ impl GuiApp {
             ui.add_space(10.0);
         }
 
-        ui.columns(3, |cols| {
-            card(&mut cols[0], "Target", |ui| {
-                key_value(ui, "Server", &target.server);
-                key_value(ui, "Host", &host);
-                key_value(ui, "User", &target.user);
-                key_value(ui, "Route", &self.route_short(target));
-                key_value(ui, "Remote ports", &remote_ports);
-                key_value(ui, "Local ports", &local_ports);
+        // Side by side on a wide window, stacked on a phone held upright.
+        if is_compact(ui.ctx()) {
+            self.target_card(ui, target, &host, &remote_ports, &local_ports);
+            ui.add_space(11.0);
+            self.connection_card(ui, target, &local_ports);
+            ui.add_space(11.0);
+            self.claude_science_card(ui, target, browser_status);
+        } else {
+            ui.columns(3, |cols| {
+                self.target_card(&mut cols[0], target, &host, &remote_ports, &local_ports);
+                self.connection_card(&mut cols[1], target, &local_ports);
+                self.claude_science_card(&mut cols[2], target, browser_status);
             });
-
-            card(&mut cols[1], "Connection", |ui| {
-                connection_step(
-                    ui,
-                    "Route",
-                    &self.route_short(target),
-                    self.session.state == ConnectionState::Connected,
-                    self.session.state.color(palette(ui.ctx())),
-                );
-                connection_step(
-                    ui,
-                    "SSH transport",
-                    if self.session.state == ConnectionState::Connected {
-                        "Connected"
-                    } else {
-                        "Not connected"
-                    },
-                    self.session.state == ConnectionState::Connected,
-                    self.session.state.color(palette(ui.ctx())),
-                );
-                connection_step(
-                    ui,
-                    "Port forwarding",
-                    &local_ports,
-                    self.session.state == ConnectionState::Connected,
-                    self.session.state.color(palette(ui.ctx())),
-                );
-                connection_step(
-                    ui,
-                    "Claude Science",
-                    if self.session.state == ConnectionState::Connected {
-                        "Ready"
-                    } else {
-                        "Offline"
-                    },
-                    self.session.state == ConnectionState::Connected,
-                    self.session.state.color(palette(ui.ctx())),
-                );
-            });
-
-            card(&mut cols[2], "Claude Science", |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("localhost").monospace().strong());
-                    ui.label(
-                        RichText::new(format!(":{}", local_app_port_for(target)))
-                            .monospace()
-                            .weak(),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let ready = self.session.state == ConnectionState::Connected;
-                        ui.label(
-                            RichText::new(if ready { "● Ready" } else { "○ Offline" })
-                                .small()
-                                .color(if ready {
-                                    palette(ui.ctx()).success
-                                } else {
-                                    ui.visuals().weak_text_color()
-                                }),
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-                ui.label(RichText::new("Scientific workload environment").strong());
-                ui.label(
-                    RichText::new("SSH-backed local access to the remote Claude Science service.")
-                        .small()
-                        .weak(),
-                );
-                ui.add_space(9.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Browser").small().weak());
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(browser_status).small());
-                });
-                ui.add_space(7.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Data").small().weak());
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(&target.data_dir).small());
-                });
-                ui.add_space(11.0);
-                let open_enabled = self.session.state == ConnectionState::Connected;
-                let open_label = if self.session.browser_opened {
-                    "↗  Focus Claude Science"
-                } else {
-                    "↗  Open Claude Science"
-                };
-                let button = egui::Button::new(RichText::new(open_label).strong())
-                    .min_size(egui::vec2(ui.available_width(), 32.0))
-                    .fill(if open_enabled {
-                        palette(ui.ctx()).accent_fill
-                    } else {
-                        ui.visuals().faint_bg_color
-                    });
-                if ui.add_enabled(open_enabled, button).clicked() {
-                    self.open_claude_science(ui.ctx(), "launcher");
-                }
-            });
-        });
+        }
 
         ui.add_space(11.0);
         card(ui, "Status", |ui| {
@@ -195,26 +102,35 @@ impl GuiApp {
             } else {
                 ui.visuals().weak_text_color()
             };
-            ui.columns(4, |cols| {
-                status_metric(
-                    &mut cols[0],
-                    "State",
-                    match self.session.state {
-                        ConnectionState::Connected => "Connected",
-                        ConnectionState::Connecting => "Connecting…",
-                        ConnectionState::Error => "Error",
-                        ConnectionState::Disconnected => "Ready",
-                    },
-                    state_color,
-                );
-                status_metric(&mut cols[1], "Local endpoint", &endpoint, status_text_color);
-                status_metric(&mut cols[2], "Browser", browser_status, browser_open_color);
-                let duration = self.session.connected_since.map_or_else(
-                    || "—".to_owned(),
-                    |start| super::widgets::human_duration(start.elapsed()),
-                );
-                status_metric(&mut cols[3], "Connected for", &duration, status_text_color);
-            });
+            let state = match self.session.state {
+                ConnectionState::Connected => "Connected",
+                ConnectionState::Connecting => "Connecting…",
+                ConnectionState::Error => "Error",
+                ConnectionState::Disconnected => "Ready",
+            };
+            let duration = self.session.connected_since.map_or_else(
+                || "—".to_owned(),
+                |start| super::widgets::human_duration(start.elapsed()),
+            );
+            let metrics = [
+                ("State", state, state_color),
+                ("Local endpoint", endpoint.as_str(), status_text_color),
+                ("Browser", browser_status, browser_open_color),
+                ("Connected for", duration.as_str(), status_text_color),
+            ];
+            // Four in a row on a wide window, two rows of two on a phone.
+            let per_row = if is_compact(ui.ctx()) {
+                2
+            } else {
+                metrics.len()
+            };
+            for row in metrics.chunks(per_row) {
+                ui.columns(per_row, |cols| {
+                    for (col, &(label, value, color)) in cols.iter_mut().zip(row) {
+                        status_metric(col, label, value, color);
+                    }
+                });
+            }
         });
 
         self.usage_card(ui);
@@ -225,6 +141,126 @@ impl GuiApp {
                 ui.label(RichText::new("No activity yet.").weak());
             } else {
                 log_feed(ui, &self.session.logs, false, 180.0);
+            }
+        });
+    }
+
+    fn target_card(
+        &self,
+        ui: &mut egui::Ui,
+        target: &Target,
+        host: &str,
+        remote_ports: &str,
+        local_ports: &str,
+    ) {
+        card(ui, "Target", |ui| {
+            key_value(ui, "Server", &target.server);
+            key_value(ui, "Host", host);
+            key_value(ui, "User", &target.user);
+            key_value(ui, "Route", &self.route_short(target));
+            key_value(ui, "Remote ports", remote_ports);
+            key_value(ui, "Local ports", local_ports);
+        });
+    }
+
+    fn connection_card(&self, ui: &mut egui::Ui, target: &Target, local_ports: &str) {
+        card(ui, "Connection", |ui| {
+            connection_step(
+                ui,
+                "Route",
+                &self.route_short(target),
+                self.session.state == ConnectionState::Connected,
+                self.session.state.color(palette(ui.ctx())),
+            );
+            connection_step(
+                ui,
+                "SSH transport",
+                if self.session.state == ConnectionState::Connected {
+                    "Connected"
+                } else {
+                    "Not connected"
+                },
+                self.session.state == ConnectionState::Connected,
+                self.session.state.color(palette(ui.ctx())),
+            );
+            connection_step(
+                ui,
+                "Port forwarding",
+                local_ports,
+                self.session.state == ConnectionState::Connected,
+                self.session.state.color(palette(ui.ctx())),
+            );
+            connection_step(
+                ui,
+                "Claude Science",
+                if self.session.state == ConnectionState::Connected {
+                    "Ready"
+                } else {
+                    "Offline"
+                },
+                self.session.state == ConnectionState::Connected,
+                self.session.state.color(palette(ui.ctx())),
+            );
+        });
+    }
+
+    fn claude_science_card(&mut self, ui: &mut egui::Ui, target: &Target, browser_status: &str) {
+        card(ui, "Claude Science", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("localhost").monospace().strong());
+                ui.label(
+                    RichText::new(format!(":{}", local_app_port_for(target)))
+                        .monospace()
+                        .weak(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let ready = self.session.state == ConnectionState::Connected;
+                    ui.label(
+                        RichText::new(if ready { "● Ready" } else { "○ Offline" })
+                            .small()
+                            .color(if ready {
+                                palette(ui.ctx()).success
+                            } else {
+                                ui.visuals().weak_text_color()
+                            }),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Scientific workload environment").strong());
+            ui.label(
+                RichText::new("SSH-backed local access to the remote Claude Science service.")
+                    .small()
+                    .weak(),
+            );
+            ui.add_space(9.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Browser").small().weak());
+                ui.add_space(12.0);
+                ui.label(RichText::new(browser_status).small());
+            });
+            ui.add_space(7.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Data").small().weak());
+                ui.add_space(12.0);
+                ui.label(RichText::new(&target.data_dir).small());
+            });
+            ui.add_space(11.0);
+            let open_enabled = self.session.state == ConnectionState::Connected;
+            let open_label = if self.session.browser_opened {
+                "↗  Focus Claude Science"
+            } else {
+                "↗  Open Claude Science"
+            };
+            let button = egui::Button::new(RichText::new(open_label).strong())
+                .min_size(egui::vec2(ui.available_width(), 32.0))
+                .fill(if open_enabled {
+                    palette(ui.ctx()).accent_fill
+                } else {
+                    ui.visuals().faint_bg_color
+                });
+            if ui.add_enabled(open_enabled, button).clicked() {
+                self.open_claude_science(ui.ctx(), "launcher");
             }
         });
     }
@@ -251,40 +287,58 @@ impl GuiApp {
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(13, 10))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").color(color).strong());
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(text).strong());
-                        ui.label(
-                            RichText::new(
-                                "The browser stays open; Claude Science continues once the \
-                                 tunnel is back.",
-                            )
-                            .small()
-                            .weak(),
-                        );
+                let detail = RichText::new(
+                    "The browser stays open; Claude Science continues once the tunnel is back.",
+                )
+                .small()
+                .weak();
+                if is_compact(ui.ctx()) {
+                    // A phone: the buttons go under the text instead of beside it.
+                    ui.label(RichText::new(text).strong());
+                    ui.label(detail);
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        self.reconnect_buttons(ui, reconnect.due.is_some(), false);
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if ui.button("Cancel").clicked() {
-                            self.disconnect();
-                        }
-                        if reconnect.due.is_some()
-                            && ui
-                                .add(
-                                    egui::Button::new("Reconnect now")
-                                        .fill(palette(ui.ctx()).accent_fill),
-                                )
-                                .clicked()
-                        {
-                            self.session.reconnect_now();
-                        }
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("●").color(color).strong());
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(text).strong());
+                            ui.label(detail);
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            self.reconnect_buttons(ui, reconnect.due.is_some(), true);
+                        });
                     });
-                });
+                }
             });
         ui.add_space(10.0);
     }
 
-    pub(super) fn configuration(ui: &mut egui::Ui, target: &Target) {
+    /// "Reconnect now" (while waiting) and "Cancel", in reading order unless `right_to_left`.
+    fn reconnect_buttons(&mut self, ui: &mut egui::Ui, waiting: bool, right_to_left: bool) {
+        let now = |ui: &mut egui::Ui| {
+            waiting
+                && ui
+                    .add(egui::Button::new("Reconnect now").fill(palette(ui.ctx()).accent_fill))
+                    .clicked()
+        };
+        let (now_clicked, cancel_clicked) = if right_to_left {
+            let cancel = ui.button("Cancel").clicked();
+            (now(ui), cancel)
+        } else {
+            let now_clicked = now(ui);
+            (now_clicked, ui.button("Cancel").clicked())
+        };
+        if cancel_clicked {
+            self.disconnect();
+        } else if now_clicked {
+            self.session.reconnect_now();
+        }
+    }
+
+    pub(super) fn configuration(&mut self, ui: &mut egui::Ui, target: &Target) {
         card(ui, "Target configuration", |ui| {
             key_value(ui, "Target", &target.name);
             key_value(ui, "Server", &target.server);
@@ -297,12 +351,57 @@ impl GuiApp {
             ui.separator();
             ui.label(
                 RichText::new(
-                    "Configuration is read-only here. Edit config.toml directly for now.",
+                    "Edit config.toml directly, or set the connection up again (for example \
+                     through another jump server).",
                 )
                 .small()
                 .weak(),
             );
         });
+        ui.add_space(11.0);
+        // Where config.toml cannot be edited (Android), these are the only ways to change it.
+        if let Some(form) = self.config_form {
+            let note = match form {
+                ConfigForm::Replace => {
+                    "Replaces config.toml; the old file is kept as config.toml.bak."
+                }
+                ConfigForm::Add => {
+                    "Adds a server; the ones you have stay (the old file is kept as \
+                     config.toml.bak)."
+                }
+            };
+            ui.label(RichText::new(note).weak());
+            ui.add_space(6.0);
+            self.setup_card(ui);
+            ui.add_space(6.0);
+            if ui
+                .add_enabled(!self.session.is_active(), egui::Button::new("Cancel"))
+                .clicked()
+            {
+                self.config_form = None;
+            }
+        } else {
+            let idle = !self.session.is_active();
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(idle, egui::Button::new("Add a server…"))
+                    .on_hover_text("Set up another server; it appears next to this one.")
+                    .on_disabled_hover_text("Disconnect first.")
+                    .clicked()
+                {
+                    self.setup = SetupForm::load(&self.config_path).0;
+                    self.config_form = Some(ConfigForm::Add);
+                }
+                if ui
+                    .add_enabled(idle, egui::Button::new("Set up again…"))
+                    .on_disabled_hover_text("Disconnect first.")
+                    .clicked()
+                {
+                    self.setup = SetupForm::from_target(&self.config, target);
+                    self.config_form = Some(ConfigForm::Replace);
+                }
+            });
+        }
     }
 
     pub(super) fn diagnostics(&mut self, ui: &mut egui::Ui, target: &Target) {

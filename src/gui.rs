@@ -35,6 +35,14 @@ const DEFAULT_WINDOW_WIDTH: f32 = 1180.0;
 const DEFAULT_WINDOW_HEIGHT: f32 = 760.0;
 const MIN_WINDOW_WIDTH: f32 = 960.0;
 const MIN_WINDOW_HEIGHT: f32 = 480.0;
+/// Below this width (logical points) the compact layout replaces the sidebar with a tab row:
+/// a phone in portrait, about 400 points wide.
+const COMPACT_WIDTH: f32 = 680.0;
+
+/// Whether the window is narrow enough for the compact layout (see [`COMPACT_WIDTH`]).
+fn is_compact(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < COMPACT_WIDTH
+}
 /// Plan usage limits. Claude Science links here too; its own usage panel has no URL of its own.
 const USAGE_URL: &str = "https://claude.ai/settings/usage";
 
@@ -108,6 +116,26 @@ pub fn run(config_path: PathBuf) -> anyhow::Result<()> {
     .map_err(|err| anyhow::anyhow!("GUI failed to start: {err}"))
 }
 
+/// Android: the whole screen, OpenGL ES, and window state kept in the app's data folder.
+#[cfg(target_os = "android")]
+pub fn run_android(
+    app: winit::platform::android::activity::AndroidApp,
+    config_path: PathBuf,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<()> {
+    let native_options = eframe::NativeOptions {
+        android_app: Some(app),
+        persistence_path: Some(data_dir.join("gui-state.ron")),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Claude Science Launcher",
+        native_options,
+        Box::new(move |cc| Ok(Box::new(GuiApp::new(cc, config_path, None)))),
+    )
+    .map_err(|err| anyhow::anyhow!("GUI failed to start: {err}"))
+}
+
 struct GuiApp {
     config_path: PathBuf,
     config: Config,
@@ -123,6 +151,8 @@ struct GuiApp {
     update: updates::UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<updates::UpdateEvent>>,
     setup: setup::SetupForm,
+    /// The setup form on the Config page, and whether it replaces the configuration or adds to it.
+    config_form: Option<setup::ConfigForm>,
     /// Text typed into the prompt dialog (a passphrase); wiped on drop.
     prompt_input: zeroize::Zeroizing<String>,
     log_view: LogView,
@@ -182,6 +212,7 @@ impl GuiApp {
             update: updates::UpdateState::Idle,
             update_rx: None,
             setup,
+            config_form: None,
             prompt_input: zeroize::Zeroizing::new(String::new()),
             log_view: LogView::Launcher,
             auto_scroll_logs: true,
@@ -223,6 +254,15 @@ impl GuiApp {
             .logs
             .push(format!("Config: {}", app.config_path.display()));
         app
+    }
+
+    /// Stops the worker and closes the managed browser when the launcher exits.
+    fn shut_down(&mut self) {
+        if self.session.has_worker() {
+            self.session.stop_worker();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        let _ = self.browser.close();
     }
 
     fn target(&self) -> Option<&Target> {
@@ -399,7 +439,7 @@ impl GuiApp {
 
     /// Spawns the connection worker for `target` and hands its channels to the session.
     fn launch_worker(&mut self, target: &Target) {
-        let exe = match std::env::current_exe() {
+        let exe = match crate::worker_executable() {
             Ok(path) => path,
             Err(err) => {
                 self.session.fail(
@@ -681,15 +721,20 @@ impl App for GuiApp {
         eframe::set_value(storage, preferences::STORAGE_KEY, &self.prefs);
     }
 
+    #[cfg(not(target_os = "android"))]
     fn on_exit(&mut self) {
-        if self.session.has_worker() {
-            self.session.stop_worker();
-            std::thread::sleep(Duration::from_millis(150));
-        }
-        let _ = self.browser.close();
+        self.shut_down();
+    }
+
+    // Android renders with glow, whose `on_exit` also gets the GL context.
+    #[cfg(target_os = "android")]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shut_down();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "android")]
+        crate::android::keep_running_while(self.session.is_active());
         let close_requested = ui.input(|i| i.viewport().close_requested());
         // Without a tray there is no way back to a hidden window, so closing always quits then.
         if close_requested
@@ -737,27 +782,43 @@ impl App for GuiApp {
         self.settings_dialog(&ctx);
         self.prompt_dialog(&ctx);
 
+        // NativeActivity draws under the Android status bar; keep the top bar clear of it.
+        #[cfg(target_os = "android")]
+        egui::Panel::top("android-status-bar")
+            .exact_size(32.0)
+            .show_separator_line(false)
+            .show(ui, |_| {});
+        let compact = is_compact(&ctx);
+        let margin = if compact { 8 } else { 18 };
         egui::Panel::top("top").show(ui, |ui| {
             Frame::NONE
-                .inner_margin(Margin::symmetric(18, 8))
-                .show(ui, |ui| self.top_bar(ui));
+                .inner_margin(Margin::symmetric(margin, 8))
+                .show(ui, |ui| self.top_bar(ui, compact));
         });
 
-        egui::Panel::left("sidebar")
-            .resizable(true)
-            .default_size(238.0)
-            .size_range(210.0..=f32::INFINITY)
-            .show(ui, |ui| {
+        if compact {
+            egui::Panel::top("tabs").show(ui, |ui| {
                 Frame::NONE
-                    .inner_margin(Margin::symmetric(12, 12))
-                    .show(ui, |ui| self.sidebar(ui));
+                    .inner_margin(Margin::symmetric(margin, 6))
+                    .show(ui, |ui| self.tab_row(ui));
             });
+        } else {
+            egui::Panel::left("sidebar")
+                .resizable(true)
+                .default_size(238.0)
+                .size_range(210.0..=f32::INFINITY)
+                .show(ui, |ui| {
+                    Frame::NONE
+                        .inner_margin(Margin::symmetric(12, 12))
+                        .show(ui, |ui| self.sidebar(ui));
+                });
+        }
 
         egui::Panel::bottom("statusbar")
             .resizable(false)
             .show(ui, |ui| {
                 Frame::NONE
-                    .inner_margin(Margin::symmetric(18, 5))
+                    .inner_margin(Margin::symmetric(margin, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -770,13 +831,14 @@ impl App for GuiApp {
                                     .size(10.5)
                                     .strong(),
                             );
-                            if let Some(target) = self.target() {
+                            if let Some(target) = self.target().filter(|_| !compact) {
                                 ui.separator();
                                 ui.label(RichText::new(&target.server).size(10.0).weak());
                                 ui.separator();
                                 ui.label(RichText::new(&target.user).size(10.0).weak());
                             }
-                            if let Some(url) = &self.session.local_url {
+                            if let Some(url) = self.session.local_url.as_ref().filter(|_| !compact)
+                            {
                                 ui.separator();
                                 ui.label(RichText::new(url).monospace().size(10.0).weak());
                             }
@@ -793,20 +855,22 @@ impl App for GuiApp {
                                 .size(10.0)
                                 .weak(),
                             );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(format!("Claude Science Launcher {VERSION}"))
-                                        .size(9.5)
-                                        .weak(),
-                                );
-                            });
+                            if !compact {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!("Claude Science Launcher {VERSION}"))
+                                            .size(9.5)
+                                            .weak(),
+                                    );
+                                });
+                            }
                         });
                     });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
             Frame::NONE
-                .inner_margin(Margin::symmetric(18, 12))
+                .inner_margin(Margin::symmetric(margin, 12))
                 .show(ui, |ui| {
                     if let Some(target) = self.target().cloned() {
                         self.header(ui, &target);
@@ -816,7 +880,7 @@ impl App for GuiApp {
                         match self.tab {
                             Tab::Overview => page_scroll(ui, |ui| self.overview(ui, &target)),
                             Tab::Configuration => {
-                                page_scroll(ui, |ui| Self::configuration(ui, &target));
+                                page_scroll(ui, |ui| self.configuration(ui, &target));
                             }
                             Tab::Diagnostics => {
                                 page_scroll(ui, |ui| self.diagnostics(ui, &target));

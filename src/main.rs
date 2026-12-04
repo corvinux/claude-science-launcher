@@ -1,6 +1,10 @@
 // Windows: no console window for the GUI; CLI commands attach to the terminal (see console.rs).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+// Android loads this file as a library (android/Cargo.toml): `main` is then only the worker's.
+#![cfg_attr(target_os = "android", allow(dead_code))]
 
+#[cfg(target_os = "android")]
+mod android;
 mod browser;
 mod config;
 mod console;
@@ -13,6 +17,7 @@ mod prompt;
 mod routing;
 mod setup;
 mod ssh;
+#[cfg_attr(target_os = "android", path = "tray_android.rs")]
 mod tray;
 mod update;
 mod url;
@@ -21,6 +26,16 @@ mod usage;
 /// Application ID: Wayland app ID, tray ID, macOS bundle ID and autostart entry name.
 /// (`packaging/macos/build-app.sh` repeats it for the bundle.)
 pub const APP_ID: &str = "io.github.corvinux.claude-science-launcher";
+
+/// The program the GUI starts as its worker (`url`, `setup`): this executable.
+#[cfg(not(target_os = "android"))]
+pub(crate) fn worker_executable() -> std::io::Result<PathBuf> {
+    std::env::current_exe()
+}
+
+/// On Android the same program, shipped as a native library (see `android.rs`).
+#[cfg(target_os = "android")]
+pub(crate) use android::worker_executable;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -50,6 +65,8 @@ struct Cli {
     config: Option<PathBuf>,
 }
 
+// Parsed once per run; boxing the `setup` arguments would only complicate the clap derive.
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand, Debug)]
 enum Command {
     /// Launch the native desktop GUI.
@@ -98,6 +115,9 @@ enum Command {
         /// The installer script for `--install`.
         #[arg(long, default_value = setup::OFFICIAL_INSTALLER, hide = true)]
         installer_url: String,
+        /// Connect through this jump server, written as user@host or user@host:port.
+        #[arg(long)]
+        jump: Option<config::JumpHost>,
     },
 }
 
@@ -131,6 +151,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
             data_dir,
             install,
             installer_url,
+            jump,
         } => {
             let request = setup::SetupRequest {
                 host,
@@ -141,6 +162,7 @@ async fn run_cli(cli: Cli) -> Result<()> {
                 claude_science,
                 data_dir,
                 install: install.then_some(installer_url),
+                jump,
             };
             let prompter = match worker_stdin() {
                 Some((_control, answers)) => {
@@ -439,7 +461,8 @@ async fn run(config: &Config, requested: Option<&str>, open_browser: bool) -> Re
             }
             _ = ticker.tick() => {
                 if connection.session.is_closed() {
-                    eprintln!("SSH session closed by remote side.");
+                    // Also when keepalives went unanswered (a dead link, or a suspended Android app).
+                    eprintln!("SSH connection lost (closed by the server, or no answer for 45 s).");
                     break;
                 }
             }
